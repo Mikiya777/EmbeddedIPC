@@ -1,0 +1,16 @@
+# CMake 构建产物
+/build/
+cmake-build-*/
+
+# 之前手动编译的程序
+/ipc_test
+
+# CMake 用户本地配置
+CMakeUserPresets.json
+
+# macOS
+.DS_Store
+
+# 临时文件
+*.swp
+*.tmp
