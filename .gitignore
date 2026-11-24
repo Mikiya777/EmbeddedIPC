@@ -11,6 +11,9 @@ CMakeUserPresets.json
 # macOS
 .DS_Store
 
+#文档
+.docs
+
 # 临时文件
 *.swp
 *.tmp
