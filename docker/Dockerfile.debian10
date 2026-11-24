@@ -1,0 +1,19 @@
+FROM debian/eol:buster
+
+ARG CMAKE_VERSION=3.22.6
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        g++ make pkg-config ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+# 安装适用于 Linux ARM64 的 CMake
+RUN curl -fL \
+    "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-aarch64.tar.gz" \
+    -o /tmp/cmake.tar.gz && \
+    tar -xzf /tmp/cmake.tar.gz -C /opt && \
+    rm /tmp/cmake.tar.gz
+
+ENV PATH="/opt/cmake-${CMAKE_VERSION}-linux-aarch64/bin:${PATH}"
+
+WORKDIR /workspace
