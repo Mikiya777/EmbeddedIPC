@@ -12,7 +12,7 @@ CMakeUserPresets.json
 .DS_Store
 
 #文档
-.docs
+/docs
 
 # 临时文件
 *.swp
