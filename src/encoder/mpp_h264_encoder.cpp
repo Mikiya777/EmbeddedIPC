@@ -296,6 +296,11 @@ void MppH264Encoder::Session::Configure() {
   Set("rc:bps_min", m_format.minimum_bps);
   Set("rc:bps_target", options.target_bps);
   Set("rc:bps_max", m_format.maximum_bps);
+  // The board SDK's GET_CFG reports GOP 60 before its reference scheduler
+  // has received an initial GOP update. Setting that same value alone can
+  // omit the change bit and leave an infinite GOP. Change only this local
+  // config snapshot first; SET_CFG below applies the requested GOP once.
+  Set("rc:gop", 0);
   Set("rc:gop", options.gop);
   CheckMpp(mpp_enc_cfg_set_u32(raw_cfg, "rc:drop_mode", 0), "rc:drop_mode");
   CheckMpp(mpp_enc_cfg_set_u32(raw_cfg, "split:mode", 0), "split:mode");

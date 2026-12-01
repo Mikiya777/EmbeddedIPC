@@ -1,19 +1,62 @@
-# CMake 构建产物
+# CMake 构建产物与缓存
 /build/
 cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
 
-# 之前手动编译的程序
+# 编译产物与手动生成的可执行程序
+*.o
+*.a
+*.so
+*.so.*
 /ipc_test
+/ipc_encode
+/ipc_record
+/ipc_capture_fixture
 
-# CMake 用户本地配置
+# 本机配置；保留工程调试入口
 CMakeUserPresets.json
-
-# macOS
+/.vscode/*
+!/.vscode/launch.json
+.idea/
 .DS_Store
+/.env
+/.env.*
+!/.env.example
 
-#文档
-/docs
+# 文档、教学示例与实验结果仅保留本地
+/docs/
+*.md
+/demo/
+/artifacts/
+/results/
+/captures/
+/recordings/
+/logs/
 
-# 临时文件
+# 采集/编码素材、逐帧指标和日志
+*.nv12
+*.yuv
+*.h264
+*.h265
+*.mp4
+*.flv
+*.frames.csv
+*.run.json
+*.capture.csv
+*.capture.json
+*.log
+*.log.*
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 编辑器临时文件
 *.swp
+*.swo
 *.tmp
+*~

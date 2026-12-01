@@ -1,0 +1,47 @@
+#ifndef EMBEDDEDIPC_PIPELINE_RECORDING_PIPELINE_H_
+#define EMBEDDEDIPC_PIPELINE_RECORDING_PIPELINE_H_
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "embeddedipc/capture/v4l2_capture.h"
+#include "embeddedipc/encoder/mpp_h264_encoder.h"
+#include "embeddedipc/storage/h264_file_writer.h"
+
+namespace EMBEDDEDIPC::PIPELINE {
+
+struct RecordingConfig {
+  CAPTURE::CaptureConfig capture;
+  ENCODER::EncoderConfig encoder;
+  STORAGE::FileConfig file;
+  std::chrono::seconds duration{600};
+  std::size_t output_packet_limit = 64;
+  std::size_t output_byte_limit = 8 * 1024 * 1024;
+};
+
+struct RecordingResult {
+  CAPTURE::CaptureStats capture;
+  std::uint64_t encoded_frames = 0;
+  std::uint64_t written_frames = 0;
+  std::uint64_t written_bytes = 0;
+  std::uint64_t output_rejections = 0;
+  std::size_t input_peak_frames = 0;
+  std::size_t output_peak_packets = 0;
+  std::size_t output_peak_bytes = 0;
+  double encode_p50_ms = 0;
+  double encode_p95_ms = 0;
+  double encode_max_ms = 0;
+  std::chrono::milliseconds elapsed{};
+  std::string error;
+};
+
+// Blocking, single recording session. Starts capture, encoding and storage
+// workers, joins all workers before returning, and drains on normal stop.
+// A readable caller-owned stop fd requests graceful stop. Failures are returned
+// in error with partial counters. Invalid configuration throws before startup.
+RecordingResult Record(const RecordingConfig& config, int stop_fd = -1);
+
+}  // namespace EMBEDDEDIPC::PIPELINE
+#endif  // EMBEDDEDIPC_PIPELINE_RECORDING_PIPELINE_H_
