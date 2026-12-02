@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from analyze_encode import analyze, sha256
+from analyze_encode import analyze, sha256, verify_experiment_run
 
 
 def main():
@@ -105,13 +105,8 @@ def main():
                             "fps": args.fps, "gop": gop,
                             "rate_control": mode, "target_bps": bps,
                             "color_range": args.color_range}
-                if any(report["configured"][key] != value
-                       for key, value in expected.items()):
-                    raise ValueError("encoder reported a different configuration")
-                if not report["gop_matches_configuration"]:
-                    raise ValueError("observed IDR positions differ from configured GOP")
-                if report["source_frames"] != source_frames or report["input_loops"] != args.input_loops:
-                    raise ValueError("encoder reported a different input loop count")
+                verify_experiment_run(report, manifest["reference_sha256"],
+                                      source_frames, args.input_loops, expected)
                 writer.writerow(dict(zip(fields, [run_name, mode, bps, gop,
                     report["average_bps"], report["peak_1s_bps"], report["steady"]["average_bps"],
                     report["steady"]["peak_1s_bps"], report["encode"]["p50_us"],

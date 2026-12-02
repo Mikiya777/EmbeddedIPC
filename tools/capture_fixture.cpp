@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -24,6 +23,7 @@
 #include "embeddedipc/capture/v4l2_capture.h"
 
 namespace {
+namespace VIDEO = EMBEDDEDIPC::VIDEO;
 namespace CAPTURE = EMBEDDEDIPC::CAPTURE;
 constexpr std::uint64_t sc_mib = 1024 * 1024;
 constexpr std::uint64_t sc_max_sample_bytes = 512 * sc_mib;
@@ -114,13 +114,11 @@ ClipMetadata Collect(const CAPTURE::CaptureConfig& config,
   const CAPTURE::V4l2Capture::FrameConsumer consume =
       [&](const CAPTURE::FrameView& frame) {
         auto* output = bytes.data() + index * frame_bytes;
-        for (std::size_t row = 0; row < height; ++row) {
-          std::memcpy(output + row * width, frame.y + row * frame.stride, width);
-        }
-        output += width * height;
-        for (std::size_t row = 0; row < height / 2; ++row) {
-          std::memcpy(output + row * width, frame.uv + row * frame.stride, width);
-        }
+        const auto luma = frame.YPlane();
+        const auto chroma = frame.UvPlane();
+        VIDEO::CopyPlane(luma, width, height, output, width, height, 0);
+        VIDEO::CopyPlane(chroma, width, height / 2, output + width * height,
+                         width, height / 2, 0);
         metadata[index] = {frame.sequence, frame.driver_timestamp.count(),
                            frame.pts.count(), frame.pts_from_driver};
         return true;

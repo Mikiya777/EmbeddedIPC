@@ -8,11 +8,12 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include "h264_image.h"
 
 namespace EMBEDDEDIPC::ENCODER {
 namespace {
@@ -20,7 +21,6 @@ namespace {
 constexpr int sc_alignment = 16;
 constexpr int sc_h264_profile_high = 100;
 constexpr int sc_h264_level_4 = 40;
-constexpr std::size_t sc_max_partition_count = 1024;
 
 void CheckMpp(MPP_RET result, const char* operation) {
   if (result != MPP_OK) {
@@ -76,60 +76,6 @@ struct DestroyPacket {
   void operator()(void* packet) const noexcept { mpp_packet_deinit(&packet); }
 };
 
-void ValidatePlane(const PlaneView& plane, std::size_t width,
-                   std::size_t rows) {
-  if (!plane.data || plane.stride < width || plane.byte_count < width ||
-      (rows > 1 && plane.stride > (plane.byte_count - width) / (rows - 1))) {
-    throw std::invalid_argument("NV12 input plane is too short");
-  }
-}
-
-void CopyPlane(const PlaneView& plane, std::size_t width, std::size_t rows,
-               std::uint8_t* output, std::size_t stride,
-               std::size_t allocated_rows, int padding) {
-  if (plane.stride == width && stride == width) {
-    std::memcpy(output, plane.data, width * rows);
-  } else {
-    for (std::size_t row = 0; row < rows; ++row) {
-      auto* line = output + row * stride;
-      std::memcpy(line, plane.data + row * plane.stride, width);
-      std::memset(line + width, padding, stride - width);
-    }
-  }
-  std::memset(output + rows * stride, padding,
-              (allocated_rows - rows) * stride);
-}
-
-constexpr std::uint32_t sc_idr_type = 1u << 5;
-constexpr std::uint32_t sc_parameter_sets = (1u << 7) | (1u << 8);
-
-std::uint32_t NalTypesThroughFirstSlice(
-    const std::vector<std::uint8_t>& bytes) {
-  std::uint32_t types = 0;
-  for (std::size_t i = 0; i + 3 < bytes.size(); ++i) {
-    if (bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1) {
-      const auto type = bytes[i + 3] & 0x1fu;
-      types |= 1u << type;
-      if (type >= 1 && type <= 5) break;
-    }
-  }
-  return types;
-}
-
-void AppendPacket(MppPacket packet, std::size_t byte_limit,
-                  std::vector<std::uint8_t>& output) {
-  const auto length = mpp_packet_get_length(packet);
-  if (length == 0) {
-    return;
-  }
-  const auto* data =
-      static_cast<const std::uint8_t*>(mpp_packet_get_pos(packet));
-  if (!data || length > byte_limit - output.size()) {
-    throw std::runtime_error("MPP returned an invalid H.264 payload size");
-  }
-  output.insert(output.end(), data, data + length);
-}
-
 void SetFpsDenominator(MppEncCfg cfg, const char* key, const char* legacy_key) {
   if (mpp_enc_cfg_set_s32(cfg, legacy_key, 1) != MPP_OK) {
     CheckMpp(mpp_enc_cfg_set_s32(cfg, key, 1), key);
@@ -181,15 +127,15 @@ class MppH264Encoder::InputPool {
     const auto width = static_cast<std::size_t>(m_format.config.width);
     const auto height = static_cast<std::size_t>(m_format.config.height);
     const auto stride = static_cast<std::size_t>(m_format.horizontal_stride);
-    ValidatePlane(frame.y, width, height);
-    ValidatePlane(frame.uv, width, height / 2);
+    VIDEO::ValidatePlane(frame.y, width, height);
+    VIDEO::ValidatePlane(frame.uv, width, height / 2);
     auto* y = m_slots[index].data;
     auto* uv = y + LumaBytes();
     const auto padded_height =
         static_cast<std::size_t>(m_format.vertical_stride);
-    CopyPlane(frame.y, width, height, y, stride, padded_height,
+    VIDEO::CopyPlane(frame.y, width, height, y, stride, padded_height,
               m_format.config.color_range == ColorRange::kFull ? 0 : 16);
-    CopyPlane(frame.uv, width, height / 2, uv, stride, padded_height / 2, 128);
+    VIDEO::CopyPlane(frame.uv, width, height / 2, uv, stride, padded_height / 2, 128);
   }
 
   MppBuffer Buffer(std::size_t index) const noexcept {
@@ -328,9 +274,10 @@ void MppH264Encoder::Session::ReadHeaders() {
   const MppHandle<DestroyPacket> packet(raw);
   mpp_packet_set_length(raw, 0);
   Control(MPP_ENC_GET_HDR_SYNC, raw, "MPP_ENC_GET_HDR_SYNC");
-  AppendPacket(raw, storage.size(), m_headers);
-  if ((NalTypesThroughFirstSlice(m_headers) & sc_parameter_sets) !=
-      sc_parameter_sets) {
+  INTERNAL::AppendBytes(
+      static_cast<const std::uint8_t*>(mpp_packet_get_pos(raw)),
+      mpp_packet_get_length(raw), storage.size(), m_headers);
+  if (!INTERNAL::HasParameterSets(m_headers)) {
     throw std::runtime_error("MPP returned incomplete H.264 SPS/PPS");
   }
 }
@@ -372,31 +319,18 @@ EncodedPacket MppH264Encoder::Session::Encode(MppBuffer buffer,
                           m_format.vertical_stride * 3;
   try {
     Submit(buffer, pts, false);
-    EncodedPacket result{{}, sequence, pts, false};
-    for (std::size_t i = 0; i < sc_max_partition_count; ++i) {
+    INTERNAL::H264Image image(sequence, pts, byte_limit, m_headers);
+    for (;;) {
       const auto packet = Receive();
-      if (mpp_packet_get_eos(packet.get()) ||
-          mpp_packet_get_pts(packet.get()) != pts.count()) {
-        throw std::runtime_error("MPP packet does not match submitted frame");
-      }
-      AppendPacket(packet.get(), byte_limit, result.bytes);
-      if (!mpp_packet_is_partition(packet.get()) ||
-          mpp_packet_is_eoi(packet.get())) {
-        if (result.bytes.empty()) {
-          throw std::runtime_error("MPP returned an empty H.264 access unit");
-        }
-        const auto nal_types = NalTypesThroughFirstSlice(result.bytes);
-        result.is_idr = (nal_types & sc_idr_type) != 0;
-        if (result.is_idr &&
-            (nal_types & sc_parameter_sets) != sc_parameter_sets) {
-          // The board SDK can omit the parameter sets on the first IDR.
-          result.bytes.insert(result.bytes.begin(), m_headers.begin(),
-                              m_headers.end());
-        }
-        return result;
-      }
+      auto result = image.Append({
+          static_cast<const std::uint8_t*>(mpp_packet_get_pos(packet.get())),
+          mpp_packet_get_length(packet.get()),
+          std::chrono::microseconds{mpp_packet_get_pts(packet.get())},
+          mpp_packet_get_eos(packet.get()) != 0,
+          !mpp_packet_is_partition(packet.get()) || mpp_packet_is_eoi(packet.get()),
+      });
+      if (result) return std::move(*result);
     }
-    throw std::runtime_error("MPP returned too many H.264 partitions");
   } catch (...) {
     // Tear down the session before the caller's slot can be made writable.
     m_ctx.reset();

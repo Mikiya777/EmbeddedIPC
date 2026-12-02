@@ -24,16 +24,17 @@ int main() {
   Check(!queue.TryPush(second, 3) && second);
   Check(queue.TryPush(second, 2) && !second);
   Check(!queue.TryPush(third, 0) && third);
-  queue.Complete(active->bytes);
+  active->ReleaseCapacity();
+  active->ReleaseCapacity();
   active.reset();
   Check(queue.TryPush(third, 4) && !third);
   queue.Close();
   auto next = queue.Take();
   Check(next && *next->value == 2);
-  queue.Complete(next->bytes);
-  next = queue.Take();
-  Check(next && *next->value == 3);
-  queue.Complete(next->bytes);
+  next.reset();
+  auto last = queue.Take();
+  Check(last && *last->value == 3);
+  last.reset();
   Check(!queue.Take());
   const auto peaks = queue.HighWatermark();
   Check(peaks.items == 2 && peaks.bytes == 6);
@@ -45,7 +46,7 @@ int main() {
   owned = std::make_unique<int>(5);
   Check(cancelled.TryPush(owned, 4));
   cancelled.Cancel();
-  cancelled.Complete(in_flight->bytes);
+  in_flight.reset();
   Check(!cancelled.Take());
   owned = std::make_unique<int>(6);
   Check(!cancelled.TryPush(owned, 1) && owned);
@@ -57,7 +58,6 @@ int main() {
     int expected = 0;
     while (auto entry = concurrent.Take()) {
       Check(*entry->value == expected++);
-      concurrent.Complete(entry->bytes);
     }
     return expected;
   });
@@ -69,6 +69,20 @@ int main() {
   Check(consumer.get() == 10000);
   const auto concurrent_peaks = concurrent.HighWatermark();
   Check(concurrent_peaks.items <= 4 && concurrent_peaks.bytes <= 16);
+
+  Queue exception_path(1, 1);
+  auto original = std::make_unique<int>(7);
+  Check(exception_path.TryPush(original, 1));
+  try {
+    auto entry = exception_path.Take();
+    Check(entry && *entry->value == 7);
+    auto moved = std::move(*entry);
+    throw 7;
+  } catch (int) {
+    // Moving and unwinding release one reservation.
+  }
+  Check(exception_path.TryPush(original = std::make_unique<int>(8), 1));
+  exception_path.Cancel();
 
   Queue waiting(1, 1);
   auto result =

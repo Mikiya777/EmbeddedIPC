@@ -10,7 +10,7 @@ import platform
 import subprocess
 import sys
 
-from analyze_encode import analyze, sha256
+from analyze_encode import analyze, sha256, verify_experiment_run
 
 
 def main():
@@ -40,6 +40,10 @@ def main():
     rows = {row["run"]: row for row in original}
     if len(rows) != len(original) or set(rows) != set(names):
         raise ValueError("device table differs from its manifest")
+    source_frames = manifest.get("source_frames", manifest["frames"])
+    input_loops = manifest.get("input_loops", 1)
+    if source_frames * input_loops != manifest["frames"]:
+        raise ValueError("device manifest has inconsistent frame counts")
     directory = Path(args.output_dir).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     result = {"schema_version": 1, "status": "running", "platform": platform.platform(),
@@ -61,16 +65,10 @@ def main():
                 report = analyze(run_dir / "encode", reference,
                                  run_dir / "video.h264", directory / name, quality=True)
                 row = dict(rows[name])
-                config = report["configured"]
-                if (report["reference_sha256"] != reference_hash
-                        or not report["gop_matches_configuration"]
-                        or report["frames"] != manifest["frames"]
-                        or report["source_frames"] != manifest.get("source_frames", manifest["frames"])
-                        or report["input_loops"] != manifest.get("input_loops", 1)
-                        or config["rate_control"] != row["rate_control"]
-                        or config["target_bps"] != int(row["target_bps"])
-                        or config["gop"] != int(row["gop"])):
-                    raise ValueError("host analysis differs from device metadata")
+                expected = {"rate_control": row["rate_control"],
+                            "target_bps": int(row["target_bps"]), "gop": int(row["gop"])}
+                verify_experiment_run(report, reference_hash, source_frames,
+                                      input_loops, expected)
                 metrics = {"average_bps": report["average_bps"],
                            "peak_1s_bps": report["peak_1s_bps"],
                            "steady_average_bps": report["steady"]["average_bps"],

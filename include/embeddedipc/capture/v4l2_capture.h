@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 
+#include "embeddedipc/video/nv12.h"
+
 namespace EMBEDDEDIPC::CAPTURE {
 
 struct CaptureConfig {
@@ -49,6 +51,14 @@ struct FrameView {
   std::chrono::steady_clock::time_point dequeued_at{};
   std::chrono::microseconds pts{};
   bool pts_from_driver = false;
+
+  VIDEO::PlaneView YPlane() const noexcept {
+    return {y, static_cast<std::size_t>(stride) * height, stride};
+  }
+  VIDEO::PlaneView UvPlane() const noexcept {
+    const auto luma = YPlane().byte_count;
+    return {uv, payload_size >= luma ? payload_size - luma : 0, stride};
+  }
 };
 
 enum class CaptureResult { kFrame, kDropped, kWaitTimeout, kStopped };

@@ -100,6 +100,22 @@ def measure_ssim(encoded, reference, config, frames, directory,
     return sum(scores) / frames
 
 
+def verify_experiment_run(report, reference_hash, source_frames, input_loops,
+                          configured):
+    """Match an analyzed run to the experiment that requested it."""
+    if report["reference_sha256"] != reference_hash:
+        raise ValueError("run used a different fixed sample")
+    if (report["source_frames"] != source_frames
+            or report["input_loops"] != input_loops
+            or report["frames"] != source_frames * input_loops):
+        raise ValueError("run used a different number of source frames or loops")
+    for key, expected in configured.items():
+        if report["configured"].get(key) != expected:
+            raise ValueError("run used a different " + key)
+    if not report["gop_matches_configuration"]:
+        raise ValueError("observed IDR positions differ from configured GOP")
+
+
 def analyze(prefix, reference, encoded, output_dir, quality=False):
     prefix, reference, encoded = map(Path, (prefix, reference, encoded))
     with Path(str(prefix) + ".run.json").open() as stream:

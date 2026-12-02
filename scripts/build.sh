@@ -2,25 +2,37 @@
 
 set -euo pipefail
 
-# 1. 定位项目根目录 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+source "$SCRIPT_DIR/build_artifacts.sh"
 
 # Keep the capture-only build independent from the target MPP SDK.
 IMAGE="embeddedipc-build:debian10"
-BUILD_DIR="build/rk3568-debian10"
+PROFILE=capture
 SDK_MOUNT=()
 MPP_OPTIONS=(-DEMBEDDEDIPC_ENABLE_MPP=OFF)
+RTMP_OPTION=-DEMBEDDEDIPC_ENABLE_RTMP=OFF
 
-if [[ "$#" == 2 && "$1" == --mpp ]]; then
+if [[ "$#" -ge 2 && "$1" == --mpp ]]; then
     SDK_ROOT="$(cd "$2" && pwd -P)"
-    BUILD_DIR="build/rk3568-debian10-mpp"
+    PROFILE=mpp
     SDK_MOUNT=(--mount "type=bind,source=$SDK_ROOT,target=/mpp-sdk,readonly")
     MPP_OPTIONS=(-DEMBEDDEDIPC_ENABLE_MPP=ON -DEMBEDDEDIPC_MPP_ROOT=/mpp-sdk)
-elif [[ "$#" != 0 ]]; then
-    echo "Usage: $0 [--mpp SDK_ROOT]" >&2
+    shift 2
+    if [[ "$#" == 1 && "$1" == --rtmp ]]; then
+        IMAGE="embeddedipc-build:debian10-rtmp"
+        PROFILE=rtmp
+        RTMP_OPTION=-DEMBEDDEDIPC_ENABLE_RTMP=ON
+        shift
+    fi
+fi
+if [[ "$#" != 0 ]]; then
+    echo "Usage: $0 [--mpp SDK_ROOT [--rtmp]]" >&2
     exit 2
 fi
+
+select_profile "$PROFILE"
+rm -f -- "$PROJECT_ROOT/$BUILD_DIR/artifacts.sha256"
 
 echo "========== EmbeddedIPC Build =========="
 echo "Project: $PROJECT_ROOT"
@@ -38,6 +50,8 @@ docker run --rm \
         shift
         cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Debug "$@"
         cmake --build "$build_dir" -j2
-    ' build "$BUILD_DIR" "${MPP_OPTIONS[@]}"
+    ' build "$BUILD_DIR" "${MPP_OPTIONS[@]}" "$RTMP_OPTION"
 
+write_artifact_manifest "$PROJECT_ROOT/$BUILD_DIR"
+echo "Artifacts: $PROJECT_ROOT/$BUILD_DIR/artifacts.sha256"
 echo "========== Build Success =========="

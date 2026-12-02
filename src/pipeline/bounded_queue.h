@@ -7,18 +7,45 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace EMBEDDEDIPC::PIPELINE::INTERNAL {
 
 // Capacity includes queued items and the item currently held by the consumer.
-// Each successful Take must be paired with Complete, including error paths.
+// Taking an item reserves its capacity until the returned object releases it.
+// A taken item must be destroyed before the queue.
 template <typename T>
 class BoundedQueue {
+  static_assert(std::is_nothrow_move_constructible_v<T>);
+
  public:
-  struct Entry {
+  class InFlight {
+   public:
+    ~InFlight() { ReleaseCapacity(); }
+    InFlight(const InFlight&) = delete;
+    InFlight& operator=(const InFlight&) = delete;
+    InFlight(InFlight&& other) noexcept
+        : value(std::move(other.value)),
+          m_owner(std::exchange(other.m_owner, nullptr)),
+          m_bytes(other.m_bytes) {}
+
+    void ReleaseCapacity() {
+      if (m_owner) {
+        m_owner->Complete(m_bytes);
+        m_owner = nullptr;
+      }
+    }
+
     T value;
-    std::size_t bytes;
+
+   private:
+    friend class BoundedQueue<T>;
+    InFlight(BoundedQueue* owner, T&& item, std::size_t bytes) noexcept
+        : value(std::move(item)), m_owner(owner), m_bytes(bytes) {}
+
+    BoundedQueue* m_owner;
+    std::size_t m_bytes;
   };
   struct Peaks {
     std::size_t items = 0;
@@ -42,19 +69,14 @@ class BoundedQueue {
     return true;
   }
 
-  std::optional<Entry> Take() {
+  std::optional<InFlight> Take() {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_changed.wait(lock, [this] { return m_closed || !m_pending.empty(); });
     if (m_pending.empty()) return std::nullopt;
-    Entry entry = std::move(m_pending.front());
+    auto& pending = m_pending.front();
+    InFlight entry(this, std::move(pending.value), pending.bytes);
     m_pending.pop_front();
     return entry;
-  }
-
-  void Complete(std::size_t bytes) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    --m_outstanding;
-    m_bytes -= bytes;
   }
 
   void Close() {
@@ -78,6 +100,17 @@ class BoundedQueue {
   }
 
  private:
+  struct Entry {
+    T value;
+    std::size_t bytes;
+  };
+
+  void Complete(std::size_t bytes) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    --m_outstanding;
+    m_bytes -= bytes;
+  }
+
   const std::size_t m_item_limit;
   const std::size_t m_byte_limit;
   mutable std::mutex m_mutex;

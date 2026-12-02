@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from analyze_encode import analyze, measure_ssim, peak_bps
+from analyze_encode import analyze, measure_ssim, peak_bps, verify_experiment_run
 
 
 class EncodeAnalysisTest(unittest.TestCase):
@@ -113,6 +113,19 @@ class EncodeAnalysisTest(unittest.TestCase):
         self.run["status"] = "failed"
         with self.assertRaisesRegex(ValueError, "not complete"):
             self.run_analysis()
+
+    def test_experiment_identity_matches_legacy_runs_and_rejects_other_inputs(self):
+        report = self.run_analysis()
+        reference = report["reference_sha256"]
+        verify_experiment_run(report, reference, 8, 1, {"fps": 2, "gop": 4})
+        for sha, frames, loops, config, error in (
+            ("wrong", 8, 1, {"gop": 4}, "fixed sample"),
+            (reference, 4, 2, {"gop": 4}, "frames or loops"),
+            (reference, 8, 1, {"gop": 2}, "different gop"),
+        ):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    verify_experiment_run(report, sha, frames, loops, config)
 
     def test_existing_analysis_is_preserved(self):
         self.run_analysis()

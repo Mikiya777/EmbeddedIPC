@@ -1,10 +1,15 @@
 FROM debian/eol:buster
 
 ARG CMAKE_VERSION=3.22.6
+ARG WITH_RTMP=0
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         g++ make pkg-config ca-certificates curl && \
+    if [ "$WITH_RTMP" = "1" ]; then \
+        apt-get install -y --no-install-recommends \
+            libavformat-dev libavcodec-dev libavutil-dev; \
+    fi && \
     rm -rf /var/lib/apt/lists/*
 
 # 安装适用于 Linux ARM64 的 CMake

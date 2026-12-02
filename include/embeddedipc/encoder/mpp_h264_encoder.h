@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 
+#include "embeddedipc/video/nv12.h"
+
 namespace EMBEDDEDIPC::ENCODER {
 
 enum class RateControl { kCbr, kVbr };
@@ -32,11 +34,7 @@ struct EncoderFormat {
   int maximum_bps = 0;
 };
 
-struct PlaneView {
-  const std::uint8_t* data = nullptr;
-  std::size_t byte_count = 0;
-  std::size_t stride = 0;
-};
+using PlaneView = VIDEO::PlaneView;
 
 struct Nv12FrameView {
   PlaneView y;
