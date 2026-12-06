@@ -20,7 +20,8 @@
 #include <utility>
 #include <vector>
 
-#include "embeddedipc/encoder/mpp_h264_encoder.h"
+#include "embeddedipc/encoder/mpp_video_encoder.h"
+#include "video_codec_option.h"
 
 namespace {
 
@@ -28,11 +29,11 @@ namespace ENCODER = EMBEDDEDIPC::ENCODER;
 using Clock = std::chrono::steady_clock;
 
 void Usage(std::ostream& output) {
-  output << "Usage: ipc_encode INPUT.nv12 OUTPUT.h264 WIDTH HEIGHT "
+  output << "Usage: ipc_encode INPUT.nv12 OUTPUT WIDTH HEIGHT "
             "[FPS [TARGET_BPS [GOP [cbr|vbr [limited|full]]]]] "
-            "[--metrics PREFIX] [--input-loops N]\n"
+            "[--codec h264|h265] [--metrics PREFIX] [--input-loops N]\n"
             "Input must be tightly packed NV12. Defaults: 30 fps, 4000000 "
-            "bps, GOP 60, cbr, limited. Output must not exist.\n"
+            "bps, GOP 60, cbr, limited, H.264. Output must not exist.\n"
             "Metrics: PREFIX.frames.csv and PREFIX.run.json, also exclusive.\n"
             "Input loops: 1 by default, at most 1000. PTS stays continuous.\n";
 }
@@ -144,13 +145,13 @@ class MetricsWriter {
     CloseChecked(m_frames);
     const auto& config = format.config;
     // A complete marker is emitted only after encoder EOS and successful
-    // H.264/CSV closes. Failed runs retain partial files for diagnosis.
+    // stream and CSV closes. Failed runs retain partial files for diagnosis.
     if (std::fprintf(m_run.get(),
         "{\n  \"schema_version\": 2, \"status\": \"complete\",\n"
         "  \"configured\": {\"width\": %d, \"height\": %d, \"fps\": %d,\n"
         "    \"rate_control\": \"%s\", \"target_bps\": %d, \"gop\": %d,\n"
         "    \"color_range\": \"%s\", \"minimum_bps\": %d, \"maximum_bps\": %d,\n"
-        "    \"horizontal_stride\": %d, \"vertical_stride\": %d},\n"
+        "    \"horizontal_stride\": %d, \"vertical_stride\": %d, \"codec\": \"%s\"},\n"
         "  \"frames\": %" PRIu64 ", \"bytes\": %" PRIu64 ", \"idr_frames\": %" PRIu64 ",\n"
         "  \"source_frames\": %" PRIu64 ", \"input_loops\": %d,\n"
         "  \"wall_us\": %" PRId64 ", \"cpu_user_us\": %" PRId64 ", \"cpu_system_us\": %" PRId64 ",\n"
@@ -161,6 +162,7 @@ class MetricsWriter {
         config.color_range == ENCODER::ColorRange::kFull ? "full" : "limited",
         format.minimum_bps, format.maximum_bps,
         format.horizontal_stride, format.vertical_stride,
+        ENCODER::VideoCodecName(config.codec),
         frames, bytes, idr_frames, source_frames, input_loops, wall_us,
         CpuMicroseconds(after.ru_utime) - CpuMicroseconds(before.ru_utime),
         CpuMicroseconds(after.ru_stime) - CpuMicroseconds(before.ru_stime),
@@ -189,7 +191,7 @@ void Run(const char* input_path, const char* output_path,
   const auto started = Clock::now();
   const auto resources_before = ResourceUsage();
   const auto input = OpenFile(input_path, "rb");
-  ENCODER::MppH264Encoder encoder(config);
+  ENCODER::MppVideoEncoder encoder(config);
   const auto& format = encoder.Format();
   const auto width = static_cast<std::size_t>(format.config.width);
   const auto luma_size = width * format.config.height;
@@ -219,7 +221,8 @@ void Run(const char* input_path, const char* output_path,
             << " target_bps=" << format.config.target_bps
             << " min_bps=" << format.minimum_bps
             << " max_bps=" << format.maximum_bps << " gop=" << format.config.gop
-            << " header_bytes=" << encoder.Headers().size() << '\n';
+            << " header_bytes=" << encoder.Headers().size()
+            << " codec=" << ENCODER::VideoCodecName(config.codec) << '\n';
 
   std::uint64_t sequence = 0;
   std::uint64_t written_bytes = 0;
@@ -247,11 +250,11 @@ void Run(const char* input_path, const char* output_path,
       const auto packet = encoder.Encode(std::move(*prepared));
       const auto encode_finished = Clock::now();
       if (sequence == 0 && !packet.is_idr) {
-        throw std::runtime_error("first H.264 access unit is not an IDR");
+        throw std::runtime_error("first encoded access unit is not an IDR");
       }
       if (std::fwrite(packet.bytes.data(), 1, packet.bytes.size(),
                       output.get()) != packet.bytes.size()) {
-        throw std::runtime_error("write H.264 output failed");
+        throw std::runtime_error("write encoded output failed");
       }
       if (metrics) {
         metrics->Record(packet, Microseconds(encode_started - prepare_started),
@@ -288,6 +291,7 @@ int main(int argc, char* argv[]) {
     std::string metrics_prefix;
     int input_loops = 1;
     bool loops_supplied = false;
+    std::optional<ENCODER::VideoCodec> codec;
     while (argc >= 3) {
       const std::string_view option = argv[argc - 2];
       if (option == "--metrics") {
@@ -300,6 +304,9 @@ int main(int argc, char* argv[]) {
         input_loops = ParsePositiveInt(argv[argc - 1], "input-loops");
         if (input_loops > 1000) throw std::invalid_argument("input-loops exceeds 1000");
         loops_supplied = true;
+      } else if (option == "--codec") {
+        if (codec) throw std::invalid_argument("duplicate --codec");
+        codec = EMBEDDEDIPC::TOOLS::ParseVideoCodec(argv[argc - 1]);
       } else {
         break;
       }
@@ -309,7 +316,9 @@ int main(int argc, char* argv[]) {
       Usage(std::cerr);
       return EXIT_FAILURE;
     }
-    Run(argv[1], argv[2], ParseConfig(argc, argv), metrics_prefix, input_loops);
+    auto config = ParseConfig(argc, argv);
+    config.codec = codec.value_or(ENCODER::VideoCodec::kH264);
+    Run(argv[1], argv[2], config, metrics_prefix, input_loops);
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::cerr << "encoding failed: " << error.what() << '\n';

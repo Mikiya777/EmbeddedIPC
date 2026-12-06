@@ -19,7 +19,7 @@
 namespace EMBEDDEDIPC::PIPELINE {
 namespace {
 using Clock = std::chrono::steady_clock;
-using InputFrame = ENCODER::MppH264Encoder::InputFrame;
+using InputFrame = ENCODER::MppVideoEncoder::InputFrame;
 using RawQueue = INTERNAL::BoundedQueue<InputFrame>;
 
 class FileOutput final : public INTERNAL::IRecordingOutput {
@@ -35,14 +35,14 @@ class FileOutput final : public INTERNAL::IRecordingOutput {
   }
 
  private:
-  STORAGE::H264FileWriter m_writer;
+  STORAGE::ElementaryStreamWriter m_writer;
 };
 
-#ifdef EMBEDDEDIPC_ENABLE_RTMP
-class RtmpOutput final : public INTERNAL::IPreviewOutput {
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+class NetworkOutput final : public INTERNAL::IPreviewOutput {
  public:
-  RtmpOutput(const PREVIEW::RtmpConfig& config,
-             const ENCODER::MppH264Encoder& encoder)
+  NetworkOutput(const PREVIEW::PreviewConfig& config,
+             const ENCODER::MppVideoEncoder& encoder)
       : m_publisher(config, encoder.Format(), encoder.Headers()) {}
 
   void Publish(const INTERNAL::PacketPtr& packet) override {
@@ -51,12 +51,12 @@ class RtmpOutput final : public INTERNAL::IPreviewOutput {
   void RequestStop() override { m_publisher.RequestStop(); }
   void Join() override { m_publisher.Join(); }
   bool Failed() const noexcept override { return m_publisher.Failed(); }
-  const PREVIEW::RtmpResult& Result() const noexcept override {
+  const PREVIEW::PreviewResult& Result() const noexcept override {
     return m_publisher.Result();
   }
 
  private:
-  PREVIEW::RtmpPublisher m_publisher;
+  PREVIEW::NetworkPublisher m_publisher;
 };
 #endif
 
@@ -99,9 +99,15 @@ void Validate(const RecordingConfig& config) {
       config.encoder.height != static_cast<int>(config.capture.height)) {
     throw std::invalid_argument("invalid recording pipeline configuration");
   }
-#ifndef EMBEDDEDIPC_ENABLE_RTMP
+  if (config.encoder.codec == ENCODER::VideoCodec::kH265 &&
+      config.output_mode != OutputMode::kRecord &&
+      config.preview.protocol == PREVIEW::PreviewProtocol::kRtmp) {
+    throw std::invalid_argument(
+        "RTMP preview requires H.264. Use RTSP for H.265 preview");
+  }
+#ifndef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
   if (config.output_mode != OutputMode::kRecord) {
-    throw std::invalid_argument("this build does not support RTMP preview");
+    throw std::invalid_argument("this build does not support network preview");
   }
 #endif
 }
@@ -123,7 +129,7 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
 
   // These resources outlive both input workers even when startup fails.
   std::unique_ptr<CAPTURE::V4l2Capture> capture;
-  std::unique_ptr<ENCODER::MppH264Encoder> encoder;
+  std::unique_ptr<ENCODER::MppVideoEncoder> encoder;
   try {
     capture = std::make_unique<CAPTURE::V4l2Capture>(config.capture);
     auto encoder_config = config.encoder;
@@ -133,14 +139,14 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
     } else if (quantization == V4L2_QUANTIZATION_LIM_RANGE) {
       encoder_config.color_range = ENCODER::ColorRange::kLimited;
     }
-    encoder = std::make_unique<ENCODER::MppH264Encoder>(encoder_config);
+    encoder = std::make_unique<ENCODER::MppVideoEncoder>(encoder_config);
     const auto open_recording = [&] {
       return std::make_unique<FileOutput>(config.file);
     };
     INTERNAL::OutputSession::PreviewFactory open_preview;
-#ifdef EMBEDDEDIPC_ENABLE_RTMP
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
     open_preview = [&] {
-      return std::make_unique<RtmpOutput>(config.preview, *encoder);
+      return std::make_unique<NetworkOutput>(config.preview, *encoder);
     };
 #endif
     if (!outputs.Start(open_recording, open_preview)) {

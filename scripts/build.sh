@@ -19,7 +19,7 @@ if [[ "$#" -ge 2 && "$1" == --mpp ]]; then
     SDK_MOUNT=(--mount "type=bind,source=$SDK_ROOT,target=/mpp-sdk,readonly")
     MPP_OPTIONS=(-DEMBEDDEDIPC_ENABLE_MPP=ON -DEMBEDDEDIPC_MPP_ROOT=/mpp-sdk)
     shift 2
-    if [[ "$#" == 1 && "$1" == --rtmp ]]; then
+    if [[ "$#" == 1 && ( "$1" == --rtmp || "$1" == --rtsp ) ]]; then
         IMAGE="embeddedipc-build:debian10-rtmp"
         PROFILE=rtmp
         RTMP_OPTION=-DEMBEDDEDIPC_ENABLE_RTMP=ON
@@ -27,7 +27,7 @@ if [[ "$#" -ge 2 && "$1" == --mpp ]]; then
     fi
 fi
 if [[ "$#" != 0 ]]; then
-    echo "Usage: $0 [--mpp SDK_ROOT [--rtmp]]" >&2
+    echo "Usage: $0 [--mpp SDK_ROOT [--rtsp|--rtmp]]" >&2
     exit 2
 fi
 

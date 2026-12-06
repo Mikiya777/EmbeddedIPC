@@ -41,14 +41,25 @@ def peak_bps(sizes, fps):
     return peak * 8
 
 
+def stream_format(config):
+    codec = config.get("codec", "h264")
+    if codec == "h264":
+        return "h264"
+    if codec == "h265":
+        return "hevc"
+    raise ValueError("invalid configured codec")
+
+
 def measure_ssim(encoded, reference, config, frames, directory,
                  ffmpeg="ffmpeg", ffprobe="ffprobe", input_loops=1):
+    demuxer = stream_format(config)
     with (directory / "quality.ffprobe.json").open("x") as output, \
             (directory / "quality.ffprobe.log").open("x") as errors:
         subprocess.run(
-            [ffprobe, "-v", "error", "-f", "h264", "-count_frames",
+            [ffprobe, "-v", "error", "-f", demuxer, "-count_frames",
              "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,nb_read_frames,color_range", "-of", "json", str(encoded)],
+             "stream=codec_name,width,height,nb_read_frames,color_range",
+             "-of", "json", str(encoded)],
             check=True, stdout=output, stderr=errors, timeout=120)
     streams = json.loads((directory / "quality.ffprobe.json").read_text())["streams"]
     if len(streams) != 1 or any(int(streams[0][key]) != expected for key, expected in
@@ -56,6 +67,8 @@ def measure_ssim(encoded, reference, config, frames, directory,
                                ("height", config["height"]),
                                ("nb_read_frames", frames)]):
         raise ValueError("decoded dimensions/frame count differ from input")
+    if streams[0].get("codec_name") != demuxer:
+        raise ValueError("decoded codec differs from configuration")
     fps = config["fps"]
     color_range = config["color_range"]
     if color_range not in ("full", "limited"):
@@ -77,7 +90,7 @@ def measure_ssim(encoded, reference, config, frames, directory,
     # are subprocess arguments, never interpolated into the filter graph.
     with (directory / "quality.ffmpeg.log").open("x") as log:
         subprocess.run(
-            [ffmpeg, "-hide_banner", "-nostdin", "-xerror", "-f", "h264",
+            [ffmpeg, "-hide_banner", "-nostdin", "-xerror", "-f", demuxer,
              "-i", str(encoded), "-stream_loop", str(input_loops - 1),
              "-f", "rawvideo", "-pixel_format", "nv12",
              "-video_size", "{}x{}".format(config["width"], config["height"]),
@@ -123,6 +136,7 @@ def analyze(prefix, reference, encoded, output_dir, quality=False):
     if run.get("schema_version") not in (1, 2) or run.get("status") != "complete":
         raise ValueError("run is not complete or uses an unsupported schema")
     config = run["configured"]
+    stream_format(config)
     for key in ("width", "height", "fps", "gop"):
         if type(config[key]) is not int or config[key] <= 0:
             raise ValueError("invalid configured " + key)

@@ -11,7 +11,7 @@ select_profile() {
             BUILD_DIR=build/rk3568-debian10-mpp
             BUILD_PROGRAMS=(ipc_record ipc_encode ipc_test ipc_capture_fixture)
             ;;
-        rtmp)
+        rtmp|rtsp)
             BUILD_DIR=build/rk3568-debian10-mpp-rtmp
             BUILD_PROGRAMS=(ipc_record ipc_encode ipc_test ipc_capture_fixture)
             ;;

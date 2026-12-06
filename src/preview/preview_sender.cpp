@@ -5,14 +5,14 @@
 
 namespace EMBEDDEDIPC::PREVIEW::INTERNAL {
 
-PreviewSender::PreviewSender(const RtmpConfig& config, OpenConnection open)
+PreviewSender::PreviewSender(const PreviewConfig& config, OpenConnection open)
     : m_packet_limit(config.packet_limit),
       m_byte_limit(config.byte_limit),
       m_retry_delay(config.retry_delay),
       m_open(std::move(open)) {
   if (m_packet_limit == 0 || m_byte_limit == 0 || !m_open ||
       m_retry_delay.count() < 1 || m_retry_delay > std::chrono::seconds{30}) {
-    throw std::invalid_argument("invalid RTMP publisher configuration");
+    throw std::invalid_argument("invalid preview sender configuration");
   }
   m_thread = std::thread(&PreviewSender::Run, this);
 }
@@ -76,7 +76,7 @@ void PreviewSender::Run() noexcept {
     m_failed.store(true);
     RequestStop();
   } catch (...) {
-    m_result.worker_error = "unknown RTMP worker failure";
+    m_result.worker_error = "unknown preview worker failure";
     m_failed.store(true);
     RequestStop();
   }
@@ -110,7 +110,7 @@ void PreviewSender::Send() {
     try {
       if (!connection) {
         if (!packet->is_idr)
-          throw std::logic_error("RTMP session must start on IDR");
+          throw std::logic_error("preview session must start on IDR");
         connection = m_open(Cancellation(m_stop, m_generation, generation));
         if (!connection)
           throw std::logic_error("preview connection was not opened");

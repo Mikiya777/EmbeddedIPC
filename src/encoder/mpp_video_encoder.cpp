@@ -1,4 +1,4 @@
-#include "embeddedipc/encoder/mpp_h264_encoder.h"
+#include "embeddedipc/encoder/mpp_video_encoder.h"
 
 #include <mpp_buffer.h>
 #include <mpp_frame.h>
@@ -13,7 +13,7 @@
 #include <string>
 #include <utility>
 
-#include "h264_image.h"
+#include "encoded_image.h"
 
 namespace EMBEDDEDIPC::ENCODER {
 namespace {
@@ -21,6 +21,8 @@ namespace {
 constexpr int sc_alignment = 16;
 constexpr int sc_h264_profile_high = 100;
 constexpr int sc_h264_level_4 = 40;
+constexpr int sc_h265_profile_main = 1;
+constexpr int sc_h265_level_4_1 = 123;
 
 void CheckMpp(MPP_RET result, const char* operation) {
   if (result != MPP_OK) {
@@ -40,18 +42,33 @@ EncoderFormat MakeFormat(const EncoderConfig& config) {
       config.fps < 1 || config.fps > 120 || config.target_bps < 16000 ||
       config.target_bps > 23000000 || config.gop < 1 || config.gop > 1000 ||
       config.input_slots == 0 || config.input_slots > 16) {
-    throw std::invalid_argument("invalid H.264 encoder configuration");
+    throw std::invalid_argument("invalid MPP encoder configuration");
   }
-  const auto macroblocks = Align(config.width) * Align(config.height) / 256;
-  if (macroblocks > 8192 ||
-      macroblocks * static_cast<std::size_t>(config.fps) > 245760) {
-    throw std::invalid_argument("dimensions and fps exceed H.264 Level 4");
+  const auto coded_pixels = Align(config.width) * Align(config.height);
+  const auto max_bps = config.target_bps * 17 / 16;
+  switch (config.codec) {
+    case VideoCodec::kH264: {
+      const auto macroblocks = coded_pixels / 256;
+      if (macroblocks > 8192 || macroblocks * config.fps > 245760) {
+        throw std::invalid_argument("dimensions and fps exceed H.264 Level 4");
+      }
+      break;
+    }
+    case VideoCodec::kH265:
+      if (coded_pixels > 2228224 || coded_pixels * config.fps > 133693440 ||
+          max_bps > 20000000) {
+        throw std::invalid_argument(
+            "dimensions, fps or bitrate exceed H.265 Main Tier Level 4.1");
+      }
+      break;
+    default:
+      throw std::invalid_argument("unknown video codec");
   }
   return {config, static_cast<int>(Align(config.width)),
           static_cast<int>(Align(config.height)),
           config.target_bps *
               (config.rate_control == RateControl::kCbr ? 15 : 1) / 16,
-          config.target_bps * 17 / 16};
+          max_bps};
 }
 
 template <typename Deleter>
@@ -84,7 +101,7 @@ void SetFpsDenominator(MppEncCfg cfg, const char* key, const char* legacy_key) {
 
 }  // namespace
 
-class MppH264Encoder::InputPool {
+class MppVideoEncoder::InputPool {
  public:
   explicit InputPool(const EncoderFormat& format) : m_format(format) {
     MppBufferGroup raw_group = nullptr;
@@ -162,7 +179,7 @@ class MppH264Encoder::InputPool {
   std::mutex m_mutex;
 };
 
-class MppH264Encoder::Session {
+class MppVideoEncoder::Session {
  public:
   explicit Session(EncoderFormat format) : m_format(std::move(format)) {
     MppCtx ctx = nullptr;
@@ -171,7 +188,10 @@ class MppH264Encoder::Session {
     RK_S64 timeout_ms = 1000;
     Control(MPP_SET_INPUT_TIMEOUT, &timeout_ms, "MPP_SET_INPUT_TIMEOUT");
     Control(MPP_SET_OUTPUT_TIMEOUT, &timeout_ms, "MPP_SET_OUTPUT_TIMEOUT");
-    CheckMpp(mpp_init(ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC), "mpp_init AVC");
+    const bool hevc = m_format.config.codec == VideoCodec::kH265;
+    CheckMpp(mpp_init(ctx, MPP_CTX_ENC,
+                      hevc ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC),
+             hevc ? "mpp_init HEVC" : "mpp_init AVC");
     Configure();
 
     MppEncHeaderMode header_mode = MPP_ENC_HEADER_MODE_EACH_IDR;
@@ -211,7 +231,7 @@ class MppH264Encoder::Session {
   bool m_finished = false;
 };
 
-void MppH264Encoder::Session::Configure() {
+void MppVideoEncoder::Session::Configure() {
   MppEncCfg raw_cfg = nullptr;
   CheckMpp(mpp_enc_cfg_init(&raw_cfg), "mpp_enc_cfg_init");
   const MppHandle<DestroyConfig> cfg(raw_cfg);
@@ -250,8 +270,13 @@ void MppH264Encoder::Session::Configure() {
   Set("rc:gop", options.gop);
   CheckMpp(mpp_enc_cfg_set_u32(raw_cfg, "rc:drop_mode", 0), "rc:drop_mode");
   CheckMpp(mpp_enc_cfg_set_u32(raw_cfg, "split:mode", 0), "split:mode");
-  Set("h264:profile", sc_h264_profile_high);
-  Set("h264:level", sc_h264_level_4);
+  if (options.codec == VideoCodec::kH265) {
+    Set("h265:profile", sc_h265_profile_main);
+    Set("h265:level", sc_h265_level_4_1);
+  } else {
+    Set("h264:profile", sc_h264_profile_high);
+    Set("h264:level", sc_h264_level_4);
+  }
   Control(MPP_ENC_SET_CFG, raw_cfg, "MPP_ENC_SET_CFG");
 
   Control(MPP_ENC_GET_CFG, raw_cfg, "MPP_ENC_GET_CFG after apply");
@@ -266,23 +291,23 @@ void MppH264Encoder::Session::Configure() {
   Get("rc:gop", m_format.config.gop);
 }
 
-void MppH264Encoder::Session::ReadHeaders() {
+void MppVideoEncoder::Session::ReadHeaders() {
   std::array<std::uint8_t, 4096> storage{};
   MppPacket raw = nullptr;
   CheckMpp(mpp_packet_init(&raw, storage.data(), storage.size()),
-           "mpp_packet_init for SPS/PPS");
+           "mpp_packet_init for parameter sets");
   const MppHandle<DestroyPacket> packet(raw);
   mpp_packet_set_length(raw, 0);
   Control(MPP_ENC_GET_HDR_SYNC, raw, "MPP_ENC_GET_HDR_SYNC");
   INTERNAL::AppendBytes(
       static_cast<const std::uint8_t*>(mpp_packet_get_pos(raw)),
       mpp_packet_get_length(raw), storage.size(), m_headers);
-  if (!INTERNAL::HasParameterSets(m_headers)) {
-    throw std::runtime_error("MPP returned incomplete H.264 SPS/PPS");
+  if (!INTERNAL::HasParameterSets(m_format.config.codec, m_headers)) {
+    throw std::runtime_error("MPP returned incomplete codec parameter sets");
   }
 }
 
-void MppH264Encoder::Session::Submit(MppBuffer buffer,
+void MppVideoEncoder::Session::Submit(MppBuffer buffer,
                                      std::chrono::microseconds pts, bool eos) {
   MppFrame raw = nullptr;
   CheckMpp(mpp_frame_init(&raw), "mpp_frame_init");
@@ -300,7 +325,7 @@ void MppH264Encoder::Session::Submit(MppBuffer buffer,
   CheckMpp(m_api->encode_put_frame(m_ctx.get(), raw), "encode_put_frame");
 }
 
-MppHandle<DestroyPacket> MppH264Encoder::Session::Receive() {
+MppHandle<DestroyPacket> MppVideoEncoder::Session::Receive() {
   MppPacket raw = nullptr;
   const auto result = m_api->encode_get_packet(m_ctx.get(), &raw);
   MppHandle<DestroyPacket> packet(raw);
@@ -311,7 +336,7 @@ MppHandle<DestroyPacket> MppH264Encoder::Session::Receive() {
   return packet;
 }
 
-EncodedPacket MppH264Encoder::Session::Encode(MppBuffer buffer,
+EncodedPacket MppVideoEncoder::Session::Encode(MppBuffer buffer,
                                               std::uint64_t sequence,
                                               std::chrono::microseconds pts) {
   CheckRunning();
@@ -319,7 +344,8 @@ EncodedPacket MppH264Encoder::Session::Encode(MppBuffer buffer,
                           m_format.vertical_stride * 3;
   try {
     Submit(buffer, pts, false);
-    INTERNAL::H264Image image(sequence, pts, byte_limit, m_headers);
+    INTERNAL::EncodedImage image(m_format.config.codec, sequence, pts,
+                                 byte_limit, m_headers);
     for (;;) {
       const auto packet = Receive();
       auto result = image.Append({
@@ -338,7 +364,7 @@ EncodedPacket MppH264Encoder::Session::Encode(MppBuffer buffer,
   }
 }
 
-void MppH264Encoder::Session::Finish() {
+void MppVideoEncoder::Session::Finish() {
   CheckRunning();
   try {
     // Encode has already collected all access units in this synchronous mode.
@@ -355,7 +381,7 @@ void MppH264Encoder::Session::Finish() {
   }
 }
 
-MppH264Encoder::InputFrame::InputFrame(std::shared_ptr<InputPool> pool,
+MppVideoEncoder::InputFrame::InputFrame(std::shared_ptr<InputPool> pool,
                                        std::size_t slot,
                                        const Nv12FrameView& metadata)
     : m_pool(std::move(pool)),
@@ -363,11 +389,11 @@ MppH264Encoder::InputFrame::InputFrame(std::shared_ptr<InputPool> pool,
       m_sequence(metadata.sequence),
       m_pts(metadata.pts) {}
 
-MppH264Encoder::InputFrame::~InputFrame() noexcept { Release(); }
+MppVideoEncoder::InputFrame::~InputFrame() noexcept { Release(); }
 
-MppH264Encoder::InputFrame::InputFrame(InputFrame&& other) noexcept = default;
+MppVideoEncoder::InputFrame::InputFrame(InputFrame&& other) noexcept = default;
 
-MppH264Encoder::InputFrame& MppH264Encoder::InputFrame::operator=(
+MppVideoEncoder::InputFrame& MppVideoEncoder::InputFrame::operator=(
     InputFrame&& other) noexcept {
   if (this != &other) {
     Release();
@@ -379,29 +405,29 @@ MppH264Encoder::InputFrame& MppH264Encoder::InputFrame::operator=(
   return *this;
 }
 
-void MppH264Encoder::InputFrame::Release() noexcept {
+void MppVideoEncoder::InputFrame::Release() noexcept {
   if (m_pool) {
     m_pool->Release(m_slot);
     m_pool.reset();
   }
 }
 
-MppH264Encoder::MppH264Encoder(const EncoderConfig& config) {
+MppVideoEncoder::MppVideoEncoder(const EncoderConfig& config) {
   m_session = std::make_unique<Session>(MakeFormat(config));
   m_pool = std::make_shared<InputPool>(m_session->Format());
 }
 
-MppH264Encoder::~MppH264Encoder() noexcept = default;
+MppVideoEncoder::~MppVideoEncoder() noexcept = default;
 
-const EncoderFormat& MppH264Encoder::Format() const noexcept {
+const EncoderFormat& MppVideoEncoder::Format() const noexcept {
   return m_session->Format();
 }
 
-const std::vector<std::uint8_t>& MppH264Encoder::Headers() const noexcept {
+const std::vector<std::uint8_t>& MppVideoEncoder::Headers() const noexcept {
   return m_session->Headers();
 }
 
-std::optional<MppH264Encoder::InputFrame> MppH264Encoder::TryPrepare(
+std::optional<MppVideoEncoder::InputFrame> MppVideoEncoder::TryPrepare(
     const Nv12FrameView& frame) const {
   const auto slot = m_pool->Acquire();
   if (!slot) {
@@ -412,7 +438,7 @@ std::optional<MppH264Encoder::InputFrame> MppH264Encoder::TryPrepare(
   return prepared;
 }
 
-EncodedPacket MppH264Encoder::Encode(InputFrame frame) {
+EncodedPacket MppVideoEncoder::Encode(InputFrame frame) {
   if (frame.m_pool != m_pool) {
     throw std::invalid_argument("input frame does not belong to this encoder");
   }
@@ -420,6 +446,6 @@ EncodedPacket MppH264Encoder::Encode(InputFrame frame) {
                            frame.m_pts);
 }
 
-void MppH264Encoder::Finish() { m_session->Finish(); }
+void MppVideoEncoder::Finish() { m_session->Finish(); }
 
 }  // namespace EMBEDDEDIPC::ENCODER

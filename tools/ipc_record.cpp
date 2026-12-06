@@ -12,16 +12,19 @@
 #include <string_view>
 #include <system_error>
 
-#ifdef EMBEDDEDIPC_ENABLE_RTMP
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
 extern "C" {
 #include <libavutil/log.h>
 }
 #endif
 
 #include "embeddedipc/pipeline/recording_pipeline.h"
+#include "video_codec_option.h"
 
 namespace {
+namespace ENCODER = EMBEDDEDIPC::ENCODER;
 namespace PIPELINE = EMBEDDEDIPC::PIPELINE;
+namespace PREVIEW = EMBEDDEDIPC::PREVIEW;
 
 class StopSignals {
  public:
@@ -59,27 +62,38 @@ int Positive(std::string_view text) {
 
 void Usage() {
   std::cout
-      << "Usage: ipc_record OUTPUT.h264 [SECONDS [BPS [GOP [cbr|vbr "
-         "[QUEUE_BYTES]]]]]\n"
-         "Defaults: 600 seconds, 4000000 bps, GOP 60, cbr, 8388608 queue "
-         "bytes.\n"
+      << "Usage: ipc_record OUTPUT [SECONDS [BPS [GOP [cbr|vbr "
+         "[QUEUE_BYTES]]]]] [--codec h264|h265]\n"
+         "Defaults: H.264, 600 seconds, 4000000 bps, GOP 60, cbr, "
+         "8388608 queue bytes.\n"
+         "Use .h264 or .h265 for the corresponding elementary stream.\n"
          "Captures /dev/video0 at 1632x1224 NV12 onto mounted /media/usb0.\n"
          "Output must not exist. SIGINT/SIGTERM stops and drains the "
          "recording.\n";
-#ifdef EMBEDDEDIPC_ENABLE_RTMP
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
   std::cout
       << "       ipc_record --live [--mode both|record|preview] "
-         "[--output OUTPUT.h264] [--seconds SECONDS]\n"
-         "Live mode defaults to both. Supply EMBEDDEDIPC_RTMP_URL in the "
-         "environment when preview is enabled.\n";
+         "[--output OUTPUT] [--seconds SECONDS] [--codec h264|h265]\n"
+         "Public preview uses H.264 and EMBEDDEDIPC_RTMP_URL.\n"
+         "       ipc_record --lan [--mode both|record|preview] "
+         "[--output OUTPUT] [--seconds SECONDS] [--codec h264|h265]\n"
+         "Network modes default to both. LAN defaults to H.265 via RTSP/TCP.\n"
+         "Set EMBEDDEDIPC_RTSP_URL to override rtsp://127.0.0.1:8554/live.\n";
 #endif
 }
 
 PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
   PIPELINE::RecordingConfig config;
-#ifdef EMBEDDEDIPC_ENABLE_RTMP
-  if (std::string_view(argv[1]) == "--live") {
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+  const std::string_view entry = argv[1];
+  const bool lan = entry == "--lan";
+  if (lan || entry == "--live") {
     config.output_mode = PIPELINE::OutputMode::kBoth;
+    if (lan) {
+      config.encoder.codec = ENCODER::VideoCodec::kH265;
+      config.preview.protocol = PREVIEW::PreviewProtocol::kRtsp;
+    }
+    bool codec_supplied = false;
     for (int i = 2; i < argc; i += 2) {
       if (i + 1 == argc) throw std::invalid_argument("option needs a value");
       const std::string_view key = argv[i], value = argv[i + 1];
@@ -92,8 +106,12 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
         config.file.path = value;
       } else if (key == "--seconds") {
         config.duration = std::chrono::seconds{Positive(value)};
+      } else if (key == "--codec") {
+        if (codec_supplied) throw std::invalid_argument("duplicate --codec");
+        config.encoder.codec = EMBEDDEDIPC::TOOLS::ParseVideoCodec(value);
+        codec_supplied = true;
       } else {
-        throw std::invalid_argument("unknown live option");
+        throw std::invalid_argument("unknown network mode option");
       }
     }
     if (config.output_mode != PIPELINE::OutputMode::kPreview &&
@@ -105,11 +123,23 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
       throw std::invalid_argument("--output requires recording");
     }
     if (config.output_mode != PIPELINE::OutputMode::kRecord) {
-      const char* url = std::getenv("EMBEDDEDIPC_RTMP_URL");
-      if (!url || std::string_view(url).substr(0, 7) != "rtmp://" || !url[7]) {
-        throw std::invalid_argument("set EMBEDDEDIPC_RTMP_URL to an rtmp:// URL");
+      if (!lan && config.encoder.codec == ENCODER::VideoCodec::kH265) {
+        throw std::invalid_argument("H.265 requires --mode record");
       }
-      config.preview.url = url;
+      if (lan) {
+        const char* url = std::getenv("EMBEDDEDIPC_RTSP_URL");
+        config.preview.url = url ? url : "rtsp://127.0.0.1:8554/live";
+        if (config.preview.url.compare(0, 7, "rtsp://") != 0 ||
+            config.preview.url.size() <= 7) {
+          throw std::invalid_argument("set EMBEDDEDIPC_RTSP_URL to an rtsp:// URL");
+        }
+      } else {
+        const char* url = std::getenv("EMBEDDEDIPC_RTMP_URL");
+        if (!url || std::string_view(url).substr(0, 7) != "rtmp://" || !url[7]) {
+          throw std::invalid_argument("set EMBEDDEDIPC_RTMP_URL to an rtmp:// URL");
+        }
+        config.preview.url = url;
+      }
       // FFmpeg can include the authenticated URL in its internal diagnostics.
       // The application reports operation and error code without that URL.
       av_log_set_level(AV_LOG_QUIET);
@@ -117,10 +147,17 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
     return config;
   }
 #else
-  if (std::string_view(argv[1]) == "--live") {
-    throw std::invalid_argument("this build does not support RTMP preview");
+  if (std::string_view(argv[1]) == "--live" || std::string_view(argv[1]) == "--lan") {
+    throw std::invalid_argument("this build does not support network preview");
   }
 #endif
+  if (argc >= 3 && std::string_view(argv[argc - 2]) == "--codec") {
+    config.encoder.codec = EMBEDDEDIPC::TOOLS::ParseVideoCodec(argv[argc - 1]);
+    argc -= 2;
+  }
+  if (argc < 2 || std::string_view(argv[1]) == "--codec") {
+    throw std::invalid_argument("recording needs an output path");
+  }
   if (argc > 7) throw std::invalid_argument("too many recording arguments");
   config.file.path = argv[1];
   if (argc > 2) config.duration = std::chrono::seconds{Positive(argv[2])};
@@ -131,8 +168,7 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
     if (mode != "cbr" && mode != "vbr")
       throw std::invalid_argument("mode must be cbr or vbr");
     config.encoder.rate_control =
-        mode == "cbr" ? EMBEDDEDIPC::ENCODER::RateControl::kCbr
-                      : EMBEDDEDIPC::ENCODER::RateControl::kVbr;
+        mode == "cbr" ? ENCODER::RateControl::kCbr : ENCODER::RateControl::kVbr;
   }
   if (argc > 6) config.output_byte_limit = Positive(argv[6]);
   return config;
@@ -155,7 +191,9 @@ int main(int argc, char* argv[]) {
               << " seconds=" << config.duration.count()
               << " target_bps=" << config.encoder.target_bps
               << " input_slots=" << config.encoder.input_slots
-              << " output_byte_limit=" << config.output_byte_limit << std::endl;
+              << " output_byte_limit=" << config.output_byte_limit
+              << " codec=" << ENCODER::VideoCodecName(config.encoder.codec)
+              << std::endl;
     const auto result = PIPELINE::Record(config, stop.Get());
     const auto& stats = result.capture;
     std::cout << "dequeued=" << stats.dequeued_frames

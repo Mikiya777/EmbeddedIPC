@@ -10,7 +10,7 @@ TARGET_USER="${TARGET_USER:-cat}"
 TARGET_HOST="${TARGET_HOST:-192.168.124.18}"
 TARGET_DIR="${TARGET_DIR:-/home/cat}"
 if [[ $# == 1 && $1 == --help ]]; then
-    printf '%s\n' "Usage: $0 [--profile capture|mpp|rtmp [--program NAME]]"
+    printf '%s\n' "Usage: $0 [--profile capture|mpp|rtsp|rtmp [--program NAME]]"
     exit 0
 fi
 
@@ -21,7 +21,7 @@ if [[ $# == 0 ]]; then
 elif [[ ( $# == 2 || $# == 4 ) && $1 == --profile ]]; then
     profile=$2
 else
-    echo "Usage: $0 [--profile capture|mpp|rtmp [--program NAME]]" >&2
+    echo "Usage: $0 [--profile capture|mpp|rtsp|rtmp [--program NAME]]" >&2
     exit 2
 fi
 select_profile "$profile"

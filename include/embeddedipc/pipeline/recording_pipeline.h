@@ -7,9 +7,9 @@
 #include <string>
 
 #include "embeddedipc/capture/v4l2_capture.h"
-#include "embeddedipc/encoder/mpp_h264_encoder.h"
-#include "embeddedipc/preview/rtmp_publisher.h"
-#include "embeddedipc/storage/h264_file_writer.h"
+#include "embeddedipc/encoder/mpp_video_encoder.h"
+#include "embeddedipc/preview/network_publisher.h"
+#include "embeddedipc/storage/elementary_stream_writer.h"
 
 namespace EMBEDDEDIPC::PIPELINE {
 
@@ -23,7 +23,7 @@ struct RecordingConfig {
   std::size_t output_packet_limit = 64;
   std::size_t output_byte_limit = 8 * 1024 * 1024;
   OutputMode output_mode = OutputMode::kRecord;
-  PREVIEW::RtmpConfig preview;
+  PREVIEW::PreviewConfig preview;
 };
 
 struct RecordingResult {
@@ -41,7 +41,7 @@ struct RecordingResult {
   std::chrono::milliseconds elapsed{};
   std::string error;
   std::string storage_error;
-  PREVIEW::RtmpResult preview;
+  PREVIEW::PreviewResult preview;
 
   bool Succeeded(OutputMode mode) const noexcept {
     return error.empty() && storage_error.empty() &&

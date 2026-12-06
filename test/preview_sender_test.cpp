@@ -11,7 +11,7 @@
 namespace {
 using namespace std::chrono_literals;
 using EMBEDDEDIPC::ENCODER::EncodedPacket;
-using EMBEDDEDIPC::PREVIEW::RtmpConfig;
+using EMBEDDEDIPC::PREVIEW::PreviewConfig;
 using namespace EMBEDDEDIPC::PREVIEW::INTERNAL;
 
 void Check(bool condition, const char* message) {
@@ -92,7 +92,7 @@ PacketPtr Packet(std::uint64_t sequence, bool idr) {
 void OverflowCancelsOldConnectionAndResumesAtIdr() {
   using Behavior = ScriptedConnection::Behavior;
   TransportLog log;
-  RtmpConfig config;
+  PreviewConfig config;
   config.packet_limit = 2;
   config.byte_limit = 9;
   int opened = 0;
@@ -123,7 +123,7 @@ void OverflowCancelsOldConnectionAndResumesAtIdr() {
 
 void StopInterruptsNetworkWrite() {
   TransportLog log;
-  PreviewSender sender(RtmpConfig{}, [&](Cancellation cancellation) {
+  PreviewSender sender(PreviewConfig{}, [&](Cancellation cancellation) {
     return std::make_unique<ScriptedConnection>(
         log, cancellation, ScriptedConnection::Behavior::kBlockUntilCancelled);
   });
@@ -140,7 +140,7 @@ void StopInterruptsNetworkWrite() {
 
 void StopInterruptsRetryBackoff() {
   TransportLog log;
-  RtmpConfig config;
+  PreviewConfig config;
   config.retry_delay = 10s;
   PreviewSender sender(config, [&](Cancellation cancellation) {
     return std::make_unique<ScriptedConnection>(

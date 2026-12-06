@@ -1,4 +1,4 @@
-#include "embeddedipc/storage/h264_file_writer.h"
+#include "embeddedipc/storage/elementary_stream_writer.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -44,7 +44,7 @@ dev_t ValidateVolume(const FileConfig& config) {
 }
 }  // namespace
 
-H264FileWriter::H264FileWriter(const FileConfig& config)
+ElementaryStreamWriter::ElementaryStreamWriter(const FileConfig& config)
     : m_sync_interval(config.sync_interval),
       m_last_sync(std::chrono::steady_clock::now()) {
   if (config.path.empty() || config.mount_root.empty() ||
@@ -66,11 +66,11 @@ H264FileWriter::H264FileWriter(const FileConfig& config)
   }
 }
 
-H264FileWriter::~H264FileWriter() noexcept {
+ElementaryStreamWriter::~ElementaryStreamWriter() noexcept {
   if (m_fd >= 0) close(m_fd);
 }
 
-void H264FileWriter::Write(const std::uint8_t* data, std::size_t size) {
+void ElementaryStreamWriter::Write(const std::uint8_t* data, std::size_t size) {
   if (m_fd < 0 || (!data && size != 0)) {
     throw std::logic_error("invalid recording write");
   }
@@ -95,7 +95,7 @@ void H264FileWriter::Write(const std::uint8_t* data, std::size_t size) {
   if (std::chrono::steady_clock::now() - m_last_sync >= m_sync_interval) Sync();
 }
 
-void H264FileWriter::Sync() {
+void ElementaryStreamWriter::Sync() {
   int result;
   do {
     result = fdatasync(m_fd);
@@ -104,7 +104,7 @@ void H264FileWriter::Sync() {
   m_last_sync = std::chrono::steady_clock::now();
 }
 
-void H264FileWriter::Finish() {
+void ElementaryStreamWriter::Finish() {
   if (m_fd < 0) return;
   Sync();
   const int fd = m_fd;
@@ -112,6 +112,6 @@ void H264FileWriter::Finish() {
   if (close(fd) == -1) Fail("close recording");
 }
 
-std::uint64_t H264FileWriter::BytesWritten() const noexcept { return m_bytes; }
+std::uint64_t ElementaryStreamWriter::BytesWritten() const noexcept { return m_bytes; }
 
 }  // namespace EMBEDDEDIPC::STORAGE

@@ -28,7 +28,7 @@ class IPreviewOutput {
   virtual void RequestStop() = 0;
   virtual void Join() = 0;
   virtual bool Failed() const noexcept = 0;
-  virtual const PREVIEW::RtmpResult& Result() const noexcept = 0;
+  virtual const PREVIEW::PreviewResult& Result() const noexcept = 0;
 };
 
 class OutputSession {

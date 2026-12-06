@@ -74,7 +74,7 @@ class PreviewOutput final : public IPreviewOutput {
   }
   void Join() override {}
   bool Failed() const noexcept override { return m_failed; }
-  const PREVIEW::RtmpResult& Result() const noexcept override {
+  const PREVIEW::PreviewResult& Result() const noexcept override {
     return m_result;
   }
 
@@ -82,7 +82,7 @@ class PreviewOutput final : public IPreviewOutput {
   const bool m_failed;
   bool m_stopped = false;
   std::uint64_t m_pending = 0;
-  PREVIEW::RtmpResult m_result;
+  PREVIEW::PreviewResult m_result;
 };
 
 void StorageStartFailureKeepsPreview() {

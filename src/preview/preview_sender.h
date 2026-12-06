@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <thread>
 
-#include "embeddedipc/preview/rtmp_publisher.h"
+#include "embeddedipc/preview/network_publisher.h"
 
 namespace EMBEDDEDIPC::PREVIEW::INTERNAL {
 
@@ -56,13 +56,13 @@ class PreviewSender {
   using OpenConnection =
       std::function<std::unique_ptr<IPreviewConnection>(Cancellation)>;
 
-  PreviewSender(const RtmpConfig& config, OpenConnection open);
+  PreviewSender(const PreviewConfig& config, OpenConnection open);
   ~PreviewSender();
 
   void Publish(const PacketPtr& packet);
   void RequestStop();
   void Join();
-  const RtmpResult& Result() const noexcept { return m_result; }
+  const PreviewResult& Result() const noexcept { return m_result; }
   bool Failed() const noexcept { return m_failed.load(); }
 
  private:
@@ -83,7 +83,7 @@ class PreviewSender {
   bool m_wait_for_idr = true;
   std::size_t m_packets = 0;
   std::size_t m_bytes = 0;
-  RtmpResult m_result;
+  PreviewResult m_result;
   std::thread m_thread;
 };
 

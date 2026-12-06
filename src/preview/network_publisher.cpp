@@ -1,4 +1,4 @@
-#include "embeddedipc/preview/rtmp_publisher.h"
+#include "embeddedipc/preview/network_publisher.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -11,6 +11,7 @@ extern "C" {
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <string_view>
 
 #include "preview_sender.h"
 
@@ -39,17 +40,23 @@ class Dictionary {
   AVDictionary* m_dict = nullptr;
 };
 
-// RTMP/FLV has millisecond timestamps. The MPP stream has no frame reordering.
 class Connection final : public INTERNAL::IPreviewConnection {
  public:
   Connection(INTERNAL::Cancellation cancellation,
-             std::chrono::milliseconds timeout)
-      : m_cancellation(cancellation), m_timeout(timeout) {}
+             std::chrono::milliseconds timeout, PreviewProtocol protocol)
+      : m_cancellation(cancellation),
+        m_timeout(timeout),
+        m_rtsp(protocol == PreviewProtocol::kRtsp) {}
   ~Connection() override {
     m_closing = true;
     if (m_format) {
-      // This live output has no file index to finalize. Closing interrupts any
-      // protocol cleanup that would otherwise wait for the peer.
+      // RTSP owns its sockets inside the muxer and tears down the session
+      // through the trailer. Give that exchange a short independent deadline.
+      m_deadline = Clock::now();
+      if (m_rtsp && m_header_written) {
+        m_deadline += std::chrono::milliseconds{100};
+        av_write_trailer(m_format);
+      }
       if (m_format->pb) avio_closep(&m_format->pb);
       avformat_free_context(m_format);
     }
@@ -60,18 +67,21 @@ class Connection final : public INTERNAL::IPreviewConnection {
 
   void Open(const std::string& url, const ENCODER::EncoderConfig& video,
             const std::vector<std::uint8_t>& headers) {
-    Check(avformat_alloc_output_context2(&m_format, nullptr, "flv", nullptr),
-          "allocate FLV muxer");
+    Check(avformat_alloc_output_context2(
+              &m_format, nullptr, m_rtsp ? "rtsp" : "flv", url.c_str()),
+          "allocate preview muxer");
     if (!m_format) throw std::bad_alloc();
     m_packet = av_packet_alloc();
     m_stream = avformat_new_stream(m_format, nullptr);
     if (!m_packet || !m_stream) throw std::bad_alloc();
     m_format->interrupt_callback = {Interrupt, this};
-    m_stream->time_base = {1, 1000};
+    m_stream->time_base = m_rtsp ? AVRational{1, 90000} : AVRational{1, 1000};
     m_stream->avg_frame_rate = {video.fps, 1};
     auto* parameters = m_stream->codecpar;
     parameters->codec_type = AVMEDIA_TYPE_VIDEO;
-    parameters->codec_id = AV_CODEC_ID_H264;
+    parameters->codec_id = video.codec == ENCODER::VideoCodec::kH265
+                               ? AV_CODEC_ID_HEVC
+                               : AV_CODEC_ID_H264;
     parameters->width = video.width;
     parameters->height = video.height;
     parameters->extradata = static_cast<std::uint8_t*>(
@@ -80,31 +90,40 @@ class Connection final : public INTERNAL::IPreviewConnection {
     std::memcpy(parameters->extradata, headers.data(), headers.size());
     parameters->extradata_size = static_cast<int>(headers.size());
 
-    Dictionary io_options;
-    io_options.Set("protocol_whitelist", "rtmp,tcp");
-    const auto timeout_us = std::to_string(
-        std::chrono::duration_cast<std::chrono::microseconds>(m_timeout)
-            .count());
-    io_options.Set("rw_timeout", timeout_us.c_str());
-    m_deadline = Clock::now() + m_timeout;
-    Check(avio_open2(&m_format->pb, url.c_str(), AVIO_FLAG_WRITE,
-                     &m_format->interrupt_callback, io_options.Get()),
-          "open RTMP connection");
     Dictionary mux_options;
-    mux_options.Set("flvflags", "no_duration_filesize");
+    m_deadline = Clock::now() + m_timeout;
+    if (m_rtsp) {
+      // libavformat runs ANNOUNCE, SETUP and RECORD in write_header.
+      mux_options.Set("rtsp_transport", "tcp");
+      mux_options.Set("protocol_whitelist", "tcp");
+    } else {
+      Dictionary io_options;
+      io_options.Set("protocol_whitelist", "rtmp,tcp");
+      const auto timeout_us = std::to_string(
+          std::chrono::duration_cast<std::chrono::microseconds>(m_timeout).count());
+      io_options.Set("rw_timeout", timeout_us.c_str());
+      Check(avio_open2(&m_format->pb, url.c_str(), AVIO_FLAG_WRITE,
+                       &m_format->interrupt_callback, io_options.Get()),
+            "open RTMP connection");
+      mux_options.Set("flvflags", "no_duration_filesize");
+    }
     Check(avformat_write_header(m_format, mux_options.Get()),
-          "write FLV header");
-    Flush();
+          m_rtsp ? "publish RTSP session" : "write FLV header");
+    m_header_written = true;
+    if (!m_rtsp) Flush();
   }
 
   void Write(const Packet& packet) override {
-    if (m_last_ms < 0) m_origin = packet.pts;
+    if (m_last_timestamp < 0) m_origin = packet.pts;
     const auto elapsed = packet.pts - m_origin;
-    const auto ms =
+    const auto milliseconds =
         std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-    if (elapsed.count() < 0 || ms <= m_last_ms ||
-        ms > std::numeric_limits<std::int32_t>::max()) {
-      throw std::runtime_error("invalid H.264 timestamp for RTMP session");
+    const auto timestamp = m_rtsp
+        ? av_rescale_q(elapsed.count(), {1, 1000000}, m_stream->time_base)
+        : av_rescale_q(milliseconds, {1, 1000}, m_stream->time_base);
+    if (elapsed.count() < 0 || timestamp <= m_last_timestamp ||
+        (!m_rtsp && milliseconds > std::numeric_limits<std::int32_t>::max())) {
+      throw std::runtime_error("invalid video timestamp for preview session");
     }
 
     av_packet_unref(m_packet);
@@ -112,20 +131,21 @@ class Connection final : public INTERNAL::IPreviewConnection {
     if (av_new_packet(m_packet, size) < 0) throw std::bad_alloc();
     std::memcpy(m_packet->data, packet.bytes.data(), packet.bytes.size());
     m_packet->stream_index = m_stream->index;
-    m_packet->pts = m_packet->dts =
-        av_rescale_q(ms, {1, 1000}, m_stream->time_base);
+    // The current MPP stream has no frame reordering.
+    m_packet->pts = m_packet->dts = timestamp;
     if (packet.is_idr) m_packet->flags = AV_PKT_FLAG_KEY;
     m_deadline = Clock::now() + m_timeout;
-    Check(av_write_frame(m_format, m_packet), "write RTMP video");
-    Flush();
-    m_last_ms = ms;
+    Check(av_write_frame(m_format, m_packet),
+          m_rtsp ? "write RTSP video" : "write RTMP video");
+    if (!m_rtsp) Flush();
+    m_last_timestamp = timestamp;
   }
 
  private:
   static int Interrupt(void* opaque) noexcept {
     const auto& self = *static_cast<const Connection*>(opaque);
-    return self.m_closing || self.m_cancellation.Requested() ||
-           Clock::now() >= self.m_deadline;
+    return Clock::now() >= self.m_deadline ||
+           (!self.m_closing && self.m_cancellation.Requested());
   }
 
   void Flush() {
@@ -135,19 +155,28 @@ class Connection final : public INTERNAL::IPreviewConnection {
 
   const INTERNAL::Cancellation m_cancellation;
   const std::chrono::milliseconds m_timeout;
+  const bool m_rtsp;
   bool m_closing = false;
+  bool m_header_written = false;
   Clock::time_point m_deadline{};
   AVFormatContext* m_format = nullptr;
   AVStream* m_stream = nullptr;
   AVPacket* m_packet = nullptr;
   std::chrono::microseconds m_origin{};
-  std::int64_t m_last_ms = -1;
+  std::int64_t m_last_timestamp = -1;
 };
 INTERNAL::PreviewSender::OpenConnection MakeConnectionFactory(
-    const RtmpConfig& config, const ENCODER::EncoderFormat& format,
+    const PreviewConfig& config, const ENCODER::EncoderFormat& format,
     const std::vector<std::uint8_t>& headers) {
   const auto& video = format.config;
-  if (config.url.compare(0, 7, "rtmp://") != 0 || config.url.size() <= 7 ||
+  if (config.protocol == PreviewProtocol::kRtmp &&
+      video.codec != ENCODER::VideoCodec::kH264) {
+    throw std::invalid_argument("RTMP preview requires H.264");
+  }
+  const std::string_view scheme = config.protocol == PreviewProtocol::kRtsp
+                                      ? "rtsp://" : "rtmp://";
+  if (config.url.compare(0, scheme.size(), scheme) != 0 ||
+      config.url.size() <= scheme.size() ||
       config.byte_limit >
           static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
       config.io_timeout.count() < 1 ||
@@ -155,39 +184,41 @@ INTERNAL::PreviewSender::OpenConnection MakeConnectionFactory(
       headers.size() >
           static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
       video.width <= 0 || video.height <= 0 || video.fps <= 0) {
-    throw std::invalid_argument("invalid RTMP publisher configuration");
+    throw std::invalid_argument("invalid network publisher configuration");
   }
-  return [url = config.url, timeout = config.io_timeout, video,
+  return [url = config.url, timeout = config.io_timeout,
+          protocol = config.protocol, video,
           headers](INTERNAL::Cancellation cancellation) {
-    auto connection = std::make_unique<Connection>(cancellation, timeout);
+    auto connection =
+        std::make_unique<Connection>(cancellation, timeout, protocol);
     connection->Open(url, video, headers);
     return connection;
   };
 }
 }  // namespace
 
-class RtmpPublisher::Worker final : public INTERNAL::PreviewSender {
+class NetworkPublisher::Worker final : public INTERNAL::PreviewSender {
  public:
-  Worker(const RtmpConfig& config, const ENCODER::EncoderFormat& format,
+  Worker(const PreviewConfig& config, const ENCODER::EncoderFormat& format,
          const std::vector<std::uint8_t>& headers)
       : PreviewSender(config, MakeConnectionFactory(config, format, headers)) {}
 };
 
-RtmpPublisher::RtmpPublisher(const RtmpConfig& config,
+NetworkPublisher::NetworkPublisher(const PreviewConfig& config,
                              const ENCODER::EncoderFormat& format,
                              const std::vector<std::uint8_t>& headers)
     : m_worker(std::make_unique<Worker>(config, format, headers)) {}
 
-RtmpPublisher::~RtmpPublisher() = default;
+NetworkPublisher::~NetworkPublisher() = default;
 
-void RtmpPublisher::Publish(const PacketPtr& packet) {
+void NetworkPublisher::Publish(const PacketPtr& packet) {
   m_worker->Publish(packet);
 }
-void RtmpPublisher::RequestStop() { m_worker->RequestStop(); }
-void RtmpPublisher::Join() { m_worker->Join(); }
-const RtmpResult& RtmpPublisher::Result() const noexcept {
+void NetworkPublisher::RequestStop() { m_worker->RequestStop(); }
+void NetworkPublisher::Join() { m_worker->Join(); }
+const PreviewResult& NetworkPublisher::Result() const noexcept {
   return m_worker->Result();
 }
-bool RtmpPublisher::Failed() const noexcept { return m_worker->Failed(); }
+bool NetworkPublisher::Failed() const noexcept { return m_worker->Failed(); }
 
 }  // namespace EMBEDDEDIPC::PREVIEW
