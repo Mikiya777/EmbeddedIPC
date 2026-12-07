@@ -2,6 +2,7 @@
 #define EMBEDDEDIPC_PIPELINE_BOUNDED_QUEUE_H_
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -72,11 +73,15 @@ class BoundedQueue {
   std::optional<InFlight> Take() {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_changed.wait(lock, [this] { return m_closed || !m_pending.empty(); });
-    if (m_pending.empty()) return std::nullopt;
-    auto& pending = m_pending.front();
-    InFlight entry(this, std::move(pending.value), pending.bytes);
-    m_pending.pop_front();
-    return entry;
+    return PopFront();
+  }
+
+  std::optional<InFlight> TakeFor(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_changed.wait_for(lock, timeout, [this] {
+      return m_closed || !m_pending.empty();
+    });
+    return PopFront();
   }
 
   void Close() {
@@ -104,6 +109,14 @@ class BoundedQueue {
     T value;
     std::size_t bytes;
   };
+
+  std::optional<InFlight> PopFront() {
+    if (m_pending.empty()) return std::nullopt;
+    auto& pending = m_pending.front();
+    InFlight entry(this, std::move(pending.value), pending.bytes);
+    m_pending.pop_front();
+    return entry;
+  }
 
   void Complete(std::size_t bytes) {
     std::lock_guard<std::mutex> lock(m_mutex);

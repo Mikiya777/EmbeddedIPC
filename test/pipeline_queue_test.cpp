@@ -1,3 +1,4 @@
+#include <chrono>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -83,6 +84,16 @@ int main() {
   }
   Check(exception_path.TryPush(original = std::make_unique<int>(8), 1));
   exception_path.Cancel();
+
+  Queue timed(1, 1);
+  Check(!timed.TakeFor(std::chrono::milliseconds{1}));
+  auto pending = std::make_unique<int>(9);
+  Check(timed.TryPush(pending, 1));
+  auto timed_item = timed.TakeFor(std::chrono::milliseconds{1});
+  Check(timed_item && *timed_item->value == 9);
+  timed_item.reset();
+  timed.Cancel();
+  Check(!timed.TakeFor(std::chrono::milliseconds{10}));
 
   Queue waiting(1, 1);
   auto result =

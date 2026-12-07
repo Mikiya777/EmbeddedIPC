@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew the EmbeddedIPC public preview certificate
+After=docker.service nginx.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker run --rm --mount type=bind,src=/opt/embeddedipc-public/acme/www,dst=/var/www/acme --mount type=bind,src=/opt/embeddedipc-public/acme/config,dst=/etc/letsencrypt certbot/certbot:v5.4.0 renew --quiet --non-interactive --cert-name embeddedipc-public --webroot -w /var/www/acme --deploy-hook "touch /etc/letsencrypt/reload-nginx"
+ExecStartPost=/bin/sh -ec 'flag=/opt/embeddedipc-public/acme/config/reload-nginx; if test -e "$$flag"; then /usr/bin/nginx -t; /usr/bin/nginx -s reload; rm -f -- "$$flag"; fi'

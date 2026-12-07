@@ -112,6 +112,7 @@ if(EMBEDDEDIPC_ENABLE_MPP)
     add_executable(ipc_record tools/ipc_record.cpp)
     target_link_libraries(ipc_record PRIVATE embeddedipc_pipeline)
     if(EMBEDDEDIPC_ENABLE_RTMP)
+        target_sources(embeddedipc_pipeline PRIVATE src/pipeline/public_preview.cpp)
         target_compile_definitions(embeddedipc_pipeline PRIVATE EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW=1)
         target_link_libraries(embeddedipc_pipeline PRIVATE embeddedipc_preview)
         target_compile_definitions(ipc_record PRIVATE EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW=1)
@@ -161,6 +162,8 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME encode_analysis_test
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/encode_analysis_test.py")
+        add_test(NAME public_preview_test
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/public_preview_test.py")
         add_test(NAME deploy_test
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/deploy_test.py")
     endif()

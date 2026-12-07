@@ -1,0 +1,13 @@
+[Unit]
+Description=EmbeddedIPC LAN preview and on-demand public encoder
+
+[Service]
+Type=simple
+EnvironmentFile=%h/embeddedipc-public/board.env
+ExecStart=%h/embeddedipc-public/start_public_preview.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

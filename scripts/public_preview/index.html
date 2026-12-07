@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EmbeddedIPC 公网预览</title>
+<h1>摄像头预览</h1>
+<video id="preview" width="640" height="480" autoplay muted playsinline controls></video>
+<p id="status" role="status">待观看</p>
+<button id="toggle" type="button">开始观看</button>
+<button id="hevc" type="button" hidden>H.265 播放</button>
+<button id="compat" type="button" hidden>切换到兼容模式</button>
+<button id="stable" type="button" hidden>直接兼容播放</button>
+<script src="/reader.js" defer></script>
+<script src="/preview.js" defer></script>
+</html>

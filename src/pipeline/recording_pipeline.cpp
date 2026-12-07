@@ -15,6 +15,9 @@
 
 #include "bounded_queue.h"
 #include "recording_control.h"
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+#include "public_preview.h"
+#endif
 
 namespace EMBEDDEDIPC::PIPELINE {
 namespace {
@@ -105,8 +108,20 @@ void Validate(const RecordingConfig& config) {
     throw std::invalid_argument(
         "RTMP preview requires H.264. Use RTSP for H.265 preview");
   }
-#ifndef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
-  if (config.output_mode != OutputMode::kRecord) {
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+  if (config.public_preview) {
+    const auto& preview = *config.public_preview;
+    if (preview.demand_file.empty() || preview.target_bps <= 0 ||
+        preview.destination.protocol != PREVIEW::PreviewProtocol::kRtsp ||
+        preview.destination.url.compare(0, 7, "rtsp://") != 0 ||
+        preview.destination.url.size() <= 7 ||
+        (config.output_mode != OutputMode::kRecord &&
+         preview.destination.url == config.preview.url)) {
+      throw std::invalid_argument("public preview requires a separate RTSP destination and demand file");
+    }
+  }
+#else
+  if (config.output_mode != OutputMode::kRecord || config.public_preview) {
     throw std::invalid_argument("this build does not support network preview");
   }
 #endif
@@ -130,6 +145,9 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
   // These resources outlive both input workers even when startup fails.
   std::unique_ptr<CAPTURE::V4l2Capture> capture;
   std::unique_ptr<ENCODER::MppVideoEncoder> encoder;
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+  std::unique_ptr<INTERNAL::PublicPreview> public_preview;
+#endif
   try {
     capture = std::make_unique<CAPTURE::V4l2Capture>(config.capture);
     auto encoder_config = config.encoder;
@@ -153,6 +171,18 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
       throw std::runtime_error("no output could start");
     }
 
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+    if (config.public_preview) {
+      try {
+        public_preview = std::make_unique<INTERNAL::PublicPreview>(
+            *config.public_preview, encoder_config);
+      } catch (const std::exception& error) {
+        ++result.public_preview.failures;
+        result.public_preview.last_error = error.what();
+      }
+    }
+#endif
+
     const INTERNAL::RecordingWorkers workers{
         [&] {
           capture_started = true;
@@ -162,6 +192,9 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
                 const ENCODER::Nv12FrameView view{
                     frame.YPlane(), frame.UvPlane(), frame.sequence, frame.pts};
                 prepared = encoder->TryPrepare(view);
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+                if (prepared && public_preview) public_preview->Submit(view);
+#endif
                 return prepared.has_value();
               };
           for (;;) {
@@ -199,6 +232,9 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
     control.Report("startup/control: unknown failure");
   }
 
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+  if (public_preview) result.public_preview = public_preview->Finish();
+#endif
   if (capture_started) result.capture = capture->Stats();
   outputs.Finish(result);
   result.error = control.Error();

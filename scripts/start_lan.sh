@@ -3,8 +3,9 @@ set -euo pipefail
 umask 077
 
 if [[ ${1:-} == --help ]]; then
-  printf '%s\n' "Usage: $0 [--seconds SECONDS] [--codec h264|h265] [--output FILE]" \
-    "H.265 preview is the default. Add --output to record concurrently."
+  printf '%s\n' "Usage: $0 [--seconds SECONDS] [--bps BPS] [--codec h264|h265] [--output FILE]" \
+    "H.265 preview is the default. Add --output to record concurrently." \
+    "Add --public-rtsp URL --public-demand FILE for a second, on-demand stream."
   exit 0
 fi
 
@@ -31,7 +32,7 @@ for ((index=1; index<=$#; index+=2)); do
   fi
   case ${!index} in
     --output) mode=both ;;
-    --codec|--seconds) ;;
+    --bps|--codec|--seconds|--public-rtsp|--public-demand) ;;
     *) printf 'Unknown option %s\n' "${!index}" >&2; exit 2 ;;
   esac
 done

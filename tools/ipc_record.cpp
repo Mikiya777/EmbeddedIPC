@@ -9,6 +9,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -73,11 +74,15 @@ void Usage() {
 #ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
   std::cout
       << "       ipc_record --live [--mode both|record|preview] "
-         "[--output OUTPUT] [--seconds SECONDS] [--codec h264|h265]\n"
+         "[--output OUTPUT] [--seconds SECONDS] [--bps BPS] [--codec h264|h265]\n"
          "Public preview uses H.264 and EMBEDDEDIPC_RTMP_URL.\n"
          "       ipc_record --lan [--mode both|record|preview] "
-         "[--output OUTPUT] [--seconds SECONDS] [--codec h264|h265]\n"
-         "Network modes default to both. LAN defaults to H.265 via RTSP/TCP.\n"
+         "[--output OUTPUT] [--seconds SECONDS] [--bps BPS] [--codec h264|h265]\n"
+         "Network modes default to both and 4000000 bps.\n"
+         "--bps sets the encoder bitrate shared by the active outputs.\n"
+         "LAN uses H.265 via RTSP/TCP by default.\n"
+         "Add --public-rtsp URL --public-demand FILE for a second, on-demand "
+         "H.265 stream at 1000000 bps.\n"
          "Set EMBEDDEDIPC_RTSP_URL to override rtsp://127.0.0.1:8554/live.\n";
 #endif
 }
@@ -93,7 +98,10 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
       config.encoder.codec = ENCODER::VideoCodec::kH265;
       config.preview.protocol = PREVIEW::PreviewProtocol::kRtsp;
     }
+    std::string public_url;
+    std::string demand_file;
     bool codec_supplied = false;
+    bool bitrate_supplied = false;
     for (int i = 2; i < argc; i += 2) {
       if (i + 1 == argc) throw std::invalid_argument("option needs a value");
       const std::string_view key = argv[i], value = argv[i + 1];
@@ -106,6 +114,18 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
         config.file.path = value;
       } else if (key == "--seconds") {
         config.duration = std::chrono::seconds{Positive(value)};
+      } else if (key == "--bps") {
+        if (bitrate_supplied) throw std::invalid_argument("duplicate --bps");
+        config.encoder.target_bps = Positive(value);
+        bitrate_supplied = true;
+      } else if (lan && key == "--public-rtsp") {
+        if (!public_url.empty() || value.empty())
+          throw std::invalid_argument("supply one public RTSP destination");
+        public_url = value;
+      } else if (lan && key == "--public-demand") {
+        if (!demand_file.empty() || value.empty())
+          throw std::invalid_argument("supply one public preview demand file");
+        demand_file = value;
       } else if (key == "--codec") {
         if (codec_supplied) throw std::invalid_argument("duplicate --codec");
         config.encoder.codec = EMBEDDEDIPC::TOOLS::ParseVideoCodec(value);
@@ -140,6 +160,17 @@ PIPELINE::RecordingConfig Parse(int argc, char* argv[]) {
         }
         config.preview.url = url;
       }
+    }
+    if (public_url.empty() != demand_file.empty()) {
+      throw std::invalid_argument("--public-rtsp and --public-demand must be supplied together");
+    }
+    if (!public_url.empty()) {
+      auto& preview = config.public_preview.emplace();
+      preview.destination.protocol = PREVIEW::PreviewProtocol::kRtsp;
+      preview.destination.url = public_url;
+      preview.demand_file = demand_file;
+    }
+    if (config.output_mode != PIPELINE::OutputMode::kRecord || config.public_preview) {
       // FFmpeg can include the authenticated URL in its internal diagnostics.
       // The application reports operation and error code without that URL.
       av_log_set_level(AV_LOG_QUIET);
@@ -240,6 +271,20 @@ int main(int argc, char* argv[]) {
         std::cerr << "preview failed: " << preview.worker_error << '\n';
       }
       if (preview.sent_packets == 0) std::cerr << "preview sent no video\n";
+    }
+    if (config.public_preview) {
+      const auto& preview = result.public_preview;
+      std::cout << "public_starts=" << preview.starts
+                << " public_encoded=" << preview.encoded_frames
+                << " public_input_drops=" << preview.input_drops
+                << " public_sent_packets=" << preview.sent_packets
+                << " public_sent_bytes=" << preview.sent_bytes
+                << " public_local_connections=" << preview.connections
+                << " public_failures=" << preview.failures
+                << " public_local_network_failures=" << preview.network_failures << '\n';
+      if (!preview.last_error.empty()) {
+        std::cerr << "public preview last error: " << preview.last_error << '\n';
+      }
     }
     if (!result.error.empty()) std::cerr << "pipeline failed: " << result.error << '\n';
     return result.Succeeded(config.output_mode) ? EXIT_SUCCESS : EXIT_FAILURE;

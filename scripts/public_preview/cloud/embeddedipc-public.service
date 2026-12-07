@@ -1,0 +1,18 @@
+[Unit]
+Description=EmbeddedIPC public viewing gateway
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/opt/embeddedipc-public/gateway.env
+ExecStart=/usr/bin/python3 -B -u /opt/embeddedipc-public/app/gateway.py --port 29850 --media http://127.0.0.1:29889 --control http://127.0.0.1:29979 --hls http://127.0.0.1:29888
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
