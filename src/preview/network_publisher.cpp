@@ -11,7 +11,6 @@ extern "C" {
 #include <limits>
 #include <new>
 #include <stdexcept>
-#include <string_view>
 
 #include "preview_sender.h"
 
@@ -169,15 +168,9 @@ INTERNAL::PreviewSender::OpenConnection MakeConnectionFactory(
     const PreviewConfig& config, const ENCODER::EncoderFormat& format,
     const std::vector<std::uint8_t>& headers) {
   const auto& video = format.config;
-  if (config.protocol == PreviewProtocol::kRtmp &&
-      video.codec != ENCODER::VideoCodec::kH264) {
-    throw std::invalid_argument("RTMP preview requires H.264");
-  }
-  const std::string_view scheme = config.protocol == PreviewProtocol::kRtsp
-                                      ? "rtsp://" : "rtmp://";
-  if (config.url.compare(0, scheme.size(), scheme) != 0 ||
-      config.url.size() <= scheme.size() ||
-      config.byte_limit >
+  ValidatePreviewCodec(config.protocol, video.codec);
+  ValidatePreviewDestination(config);
+  if (config.byte_limit >
           static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
       config.io_timeout.count() < 1 ||
       config.io_timeout > std::chrono::seconds{30} || headers.empty() ||

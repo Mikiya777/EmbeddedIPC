@@ -17,14 +17,22 @@ let hlsLibrary = null;
 stable.hidden = !supportsHls;
 hevcButton.hidden = !supportsHls;
 
-function closeReader(state) {
-  clearTimeout(state.firstFrameTimer);
-  if (state.reader) state.reader.close();
-  if (state.hls) state.hls.destroy();
-  if (state.nativeError) video.removeEventListener('error', state.nativeError);
-  state.reader = null;
-  state.hls = null;
-  state.nativeError = null;
+const playingLabels = {
+  h265: '正在播放',
+  h264: '正在播放（H.264 WebRTC 低延迟）',
+  hls: '正在播放（H.264 HLS 兼容模式）',
+  'hevc-hls': '正在播放（H.265 HLS）',
+};
+
+function closeAttempt(state) {
+  const attempt = state.attempt;
+  if (!attempt) return;
+  state.attempt = null;
+  clearTimeout(attempt.firstFrameTimer);
+  video.removeEventListener('timeupdate', attempt.onFrame);
+  if (attempt.nativeError) video.removeEventListener('error', attempt.nativeError);
+  if (attempt.reader) attempt.reader.close();
+  if (attempt.hls) attempt.hls.destroy();
   video.srcObject = null;
   if (video.hasAttribute('src')) {
     video.removeAttribute('src');
@@ -32,32 +40,47 @@ function closeReader(state) {
   }
 }
 
-function watchStream(state, generation) {
-  closeReader(state);
+function openAttempt(state, generation) {
+  closeAttempt(state);
   state.generation = generation;
   const mode = state.mode;
+  const attempt = {
+    current: () => watching === state && state.attempt === attempt,
+    onFrame: () => {
+      if (attempt.current() && video.readyState >= 2 &&
+          video.videoWidth > 0 && video.currentTime > 0) {
+        clearTimeout(attempt.firstFrameTimer);
+        statusText.textContent = playingLabels[mode];
+      }
+    },
+  };
+  state.attempt = attempt;
+  video.addEventListener('timeupdate', attempt.onFrame);
   if (mode === 'hls' || mode === 'hevc-hls') {
-    watchHls(state);
+    watchHls(state, attempt);
     return;
   }
+  watchWebRtc(state, attempt);
+}
+
+function watchWebRtc(state, attempt) {
+  const mode = state.mode;
   const route = mode === 'h264' ? 'whep-h264' : 'whep';
   statusText.textContent = mode === 'h264' ? '正在连接 H.264 低延迟画面' : '正在连接视频';
-  state.reader = new MediaMTXWebRTCReader({
+  attempt.reader = new MediaMTXWebRTCReader({
     url: new URL(`${viewers}/${state.id}/${route}`, window.location.href).href,
     onTrack: ({ streams }) => {
-      if (watching === state && state.generation === generation && state.mode === mode) {
+      if (attempt.current()) {
         video.srcObject = streams[0];
         video.play().catch(() => {});
       }
     },
     onError: () => {
-      if (watching === state && state.generation === generation && state.mode === mode) {
-        statusText.textContent = '视频连接中断，正在重连';
-      }
+      if (attempt.current()) statusText.textContent = '视频连接中断，正在重连';
     },
   });
-  state.firstFrameTimer = setTimeout(() => {
-    if (watching === state && state.mode === mode && state.compatibilityAvailable) {
+  attempt.firstFrameTimer = setTimeout(() => {
+    if (attempt.current() && state.compatibilityAvailable) {
       switchMode(state, mode === 'h265' ? 'h264' : 'hls');
     }
   }, mode === 'h265' ? 8000 : 7000);
@@ -88,28 +111,26 @@ function loadHls() {
   return hlsLibrary;
 }
 
-async function watchHls(state) {
+async function watchHls(state, attempt) {
   const mode = state.mode;
   const hevc = mode === 'hevc-hls';
   const route = hevc ? 'hls-hevc' : 'hls';
   const url = `${viewers}/${state.id}/${route}/index.m3u8`;
-  const generation = state.generation;
-  const current = () => watching === state && state.mode === mode && state.generation === generation;
   statusText.textContent = hevc ? '正在缓冲 H.265 画面' : '正在缓冲 H.264 兼容画面';
   const retry = () => {
-    if (!current()) return;
+    if (!attempt.current()) return;
     if (hevc) {
       switchMode(state, 'h264');
       return;
     }
-    closeReader(state);
+    closeAttempt(state);
     state.generation = null;
     state.retryAt = Date.now() + 2000;
     statusText.textContent = '兼容画面连接中断，正在重试';
   };
-  if (hevc) state.firstFrameTimer = setTimeout(retry, 18000);
+  if (hevc) attempt.firstFrameTimer = setTimeout(retry, 18000);
   const playNative = () => {
-    state.nativeError = retry;
+    attempt.nativeError = retry;
     video.addEventListener('error', retry, {once: true});
     video.src = url;
     video.play().catch(() => {});
@@ -129,15 +150,15 @@ async function watchHls(state) {
       }
     }
   }
-  if (!current()) return;
+  if (!attempt.current()) return;
   if (Hls && Hls.isSupported()) {
     const hls = new Hls({lowLatencyMode: false});
-    state.hls = hls;
+    attempt.hls = hls;
     hls.on(Hls.Events.ERROR, (_, data) => {
-      if (data.fatal && state.hls === hls) retry();
+      if (data.fatal) retry();
     });
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      if (watching === state && state.hls === hls) video.play().catch(() => {});
+      if (attempt.current()) video.play().catch(() => {});
     });
     hls.loadSource(url);
     hls.attachMedia(video);
@@ -155,7 +176,7 @@ function switchMode(state, mode) {
   state.retryAt = 0;
   compat.hidden = true;
   hevcButton.hidden = !supportsHls || mode === 'hevc-hls';
-  if (state.generation) watchStream(state, state.generation);
+  if (state.generation) openAttempt(state, state.generation);
 }
 
 function request(url, method) {
@@ -182,7 +203,7 @@ async function poll(state) {
     if (response.status === 404) {
       state.id = '';
       state.generation = null;
-      closeReader(state);
+      closeAttempt(state);
       statusText.textContent = '正在恢复观看会话';
     } else {
       if (!response.ok) throw new Error('refresh viewer');
@@ -192,10 +213,10 @@ async function poll(state) {
       if (watching !== state) return;
       if (!generation) {
         state.generation = null;
-        closeReader(state);
+        closeAttempt(state);
         statusText.textContent = '等待设备上传视频';
       } else if (generation !== state.generation && Date.now() >= (state.retryAt || 0)) {
-        watchStream(state, generation);
+        openAttempt(state, generation);
       }
     }
   } catch {
@@ -210,7 +231,7 @@ function stop() {
   if (!state) return;
   watching = null;
   clearTimeout(state.timer);
-  closeReader(state);
+  closeAttempt(state);
   compat.hidden = true;
   stable.hidden = !supportsHls;
   hevcButton.hidden = !supportsHls;
@@ -224,7 +245,7 @@ function stop() {
 function begin(mode) {
   button.textContent = '结束观看';
   statusText.textContent = '正在申请观看';
-  watching = { id: '', generation: null, reader: null, timer: null, mode };
+  watching = { id: '', generation: null, attempt: null, timer: null, mode };
   hevcButton.hidden = !supportsHls || mode === 'hevc-hls';
   poll(watching);
 }
@@ -254,17 +275,5 @@ stable.addEventListener('click', () => {
     switchMode(watching, 'hls');
   }
   stable.hidden = true;
-});
-video.addEventListener('timeupdate', () => {
-  if (watching && video.readyState >= 2 && video.videoWidth > 0 && video.currentTime > 0) {
-    clearTimeout(watching.firstFrameTimer);
-    const labels = {
-      h265: '正在播放',
-      h264: '正在播放（H.264 WebRTC 低延迟）',
-      hls: '正在播放（H.264 HLS 兼容模式）',
-      'hevc-hls': '正在播放（H.265 HLS）',
-    };
-    statusText.textContent = labels[watching.mode];
-  }
 });
 window.addEventListener('pagehide', stop);

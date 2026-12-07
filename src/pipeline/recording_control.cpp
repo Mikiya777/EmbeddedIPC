@@ -102,6 +102,7 @@ void RunRecordingWorkers(RecordingControl& control, OutputSession& outputs,
 
   control.NotifyStop();
   const bool drain = outputs.BeginStop();
+  if (workers.stop_public_preview) workers.stop_public_preview();
   if (!started || !drain) workers.cancel_input();
   if (!started) outputs.EndInput();
   if (capture.joinable()) capture.join();

@@ -3,7 +3,7 @@ limit_req_zone $binary_remote_addr zone=embeddedipc_requests:1m rate=30r/s;
 
 server {
     listen 443 ssl;
-    server_name __PUBLIC_IPV4__;
+    server_name @PUBLIC_IPV4@;
 
     ssl_certificate /opt/embeddedipc-public/acme/config/live/embeddedipc-public/fullchain.pem;
     ssl_certificate_key /opt/embeddedipc-public/acme/config/live/embeddedipc-public/privkey.pem;
@@ -27,10 +27,10 @@ server {
     # Safari can probe the initialization segment with a byte range.
     location ~ ^/api/viewers/[A-Za-z0-9_-]+/hls(?:-hevc)?/[A-Za-z0-9_-]+\.(?:mp4|mp|ts)$ {
         proxy_force_ranges on;
-        proxy_pass http://127.0.0.1:29850;
+        proxy_pass http://@GATEWAY_ADDRESS@;
     }
 
     location / {
-        proxy_pass http://127.0.0.1:29850;
+        proxy_pass http://@GATEWAY_ADDRESS@;
     }
 }

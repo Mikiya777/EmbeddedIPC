@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,22 @@ struct PreviewConfig {
   std::chrono::milliseconds retry_delay{1000};
   PreviewProtocol protocol = PreviewProtocol::kRtmp;
 };
+
+inline void ValidatePreviewCodec(PreviewProtocol protocol, ENCODER::VideoCodec codec) {
+  if (protocol == PreviewProtocol::kRtmp && codec != ENCODER::VideoCodec::kH264) {
+    throw std::invalid_argument("RTMP preview requires H.264. Use RTSP for H.265 preview");
+  }
+}
+
+inline void ValidatePreviewDestination(const PreviewConfig& config) {
+  const bool rtsp = config.protocol == PreviewProtocol::kRtsp;
+  const std::string_view scheme = rtsp ? "rtsp://" : "rtmp://";
+  if (config.url.compare(0, scheme.size(), scheme) != 0 ||
+      config.url.size() <= scheme.size()) {
+    throw std::invalid_argument(rtsp ? "preview requires an rtsp:// URL"
+                                     : "preview requires an rtmp:// URL");
+  }
+}
 
 struct PreviewResult {
   std::uint64_t connections = 0;

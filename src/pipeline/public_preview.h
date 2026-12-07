@@ -20,6 +20,7 @@ class PublicPreview {
   PublicPreview& operator=(const PublicPreview&) = delete;
 
   void Submit(const ENCODER::Nv12FrameView& frame) noexcept;
+  void RequestStop();
   PublicPreviewResult Finish();
 
  private:
@@ -29,7 +30,7 @@ class PublicPreview {
   void RunSession();
   bool Wanted() const noexcept;
   void Wait(std::chrono::milliseconds duration);
-  void Stop();
+  void Join();
 
   const PublicPreviewConfig m_config;
   const ENCODER::EncoderConfig m_video;

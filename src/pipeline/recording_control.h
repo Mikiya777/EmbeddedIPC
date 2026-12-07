@@ -33,6 +33,7 @@ struct RecordingWorkers {
   std::function<void()> encode;
   std::function<void()> close_input;
   std::function<void()> cancel_input;
+  std::function<void()> stop_public_preview{};
 };
 
 // Starts both jobs and joins them before returning. The owner may collect

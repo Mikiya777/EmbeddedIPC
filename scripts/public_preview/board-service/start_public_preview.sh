@@ -25,9 +25,33 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-env -u EIPC_DEVICE_TOKEN ./mediamtx mediamtx-public-board.yml &
+supervise_public_worker() {
+  local name=$1 child=''
+  shift
+  stop_worker() {
+    if [[ -n $child ]]; then
+      kill -TERM "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+    fi
+    exit 0
+  }
+  trap stop_worker TERM INT HUP
+  while :; do
+    "$@" &
+    child=$!
+    wait "$child" || true
+    child=''
+    printf 'Public preview %s stopped, retrying in 2 seconds.\n' "$name" >&2
+    sleep 2 &
+    child=$!
+    wait "$child" || true
+    child=''
+  done
+}
+
+supervise_public_worker relay env -u EIPC_DEVICE_TOKEN ./mediamtx mediamtx-public-board.yml &
 relay=$!
-python3 -Bu board.py --gateway "$EIPC_GATEWAY_URL" --demand-file "$demand" &
+supervise_public_worker demand python3 -Bu board.py --gateway "$EIPC_GATEWAY_URL" --demand-file "$demand" &
 agent=$!
 if (( $# == 0 )); then
   # ipc_record accepts sessions of at most 24 hours. systemd restarts it.
@@ -36,4 +60,5 @@ fi
 env -u EIPC_DEVICE_TOKEN ./start_lan.sh "$@" \
   --public-rtsp rtsp://127.0.0.1:29554/public --public-demand "$demand" &
 capture=$!
-wait -n
+# Only completion of the main capture determines this run's result.
+wait "$capture"

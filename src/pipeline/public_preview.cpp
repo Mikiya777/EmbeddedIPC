@@ -47,7 +47,7 @@ PublicPreview::PublicPreview(const PublicPreviewConfig& config,
       m_video(ConfigureEncoder(video, config.target_bps)),
       m_thread(&PublicPreview::Run, this) {}
 
-PublicPreview::~PublicPreview() { Stop(); }
+PublicPreview::~PublicPreview() { Join(); }
 
 bool PublicPreview::Wanted() const noexcept {
   if (m_stop.load()) return false;
@@ -64,6 +64,7 @@ void PublicPreview::Wait(std::chrono::milliseconds duration) {
 }
 
 void PublicPreview::Submit(const ENCODER::Nv12FrameView& frame) noexcept {
+  if (m_stop.load()) return;
   // A start/stop transition must never hold up the main capture callback.
   std::unique_lock<std::mutex> lock(m_active_mutex, std::try_to_lock);
   if (!lock || !m_active) return;
@@ -124,6 +125,7 @@ void PublicPreview::RunSession() {
           session.encoder.Encode(std::move(frame->value)));
       ++m_result.encoded_frames;
       encoded = true;
+      if (m_stop.load()) break;
       session.publisher.Publish(packet);
     }
   } catch (...) {
@@ -145,17 +147,21 @@ void PublicPreview::RunSession() {
   if (encoded) session.encoder.Finish();
 }
 
-void PublicPreview::Stop() {
+void PublicPreview::RequestStop() {
   {
     std::lock_guard<std::mutex> lock(m_stop_mutex);
     m_stop.store(true);
   }
   m_stop_changed.notify_one();
+}
+
+void PublicPreview::Join() {
+  RequestStop();
   if (m_thread.joinable()) m_thread.join();
 }
 
 PublicPreviewResult PublicPreview::Finish() {
-  Stop();
+  Join();
   m_result.input_drops = m_input_drops.load();
   return m_result;
 }

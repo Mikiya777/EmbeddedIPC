@@ -10,7 +10,6 @@ mode=$1
 public_ip=$(python3 -c 'import ipaddress, sys; print(ipaddress.IPv4Address(sys.argv[1]))' "$2")
 nginx_file=$3
 cd "$(dirname "${BASH_SOURCE[0]}")"
-deployment=$PWD
 root=/opt/embeddedipc-public
 acme=$root/acme
 live=$acme/config/live/embeddedipc-public
@@ -59,7 +58,7 @@ request_certificate() {
     --webroot -w /var/www/acme --keep-until-expiring
 }
 
-activate() {
+activate() (
   openssl x509 -in "$live/fullchain.pem" -noout -checkend 3600
   openssl x509 -in "$live/fullchain.pem" -noout -checkip "$public_ip" |
     grep -Fx "IP $public_ip does match certificate"
@@ -81,18 +80,12 @@ activate() {
       -subj /CN=EmbeddedIPC-RTMPS -addext "subjectAltName=IP:$public_ip" \
       -keyout "$root/media/server.key" -out "$root/media/server.crt" 2>/dev/null
   fi
-  local publisher hls_token
-  read -r publisher < "$root/media/publisher.key"
-  hls_token=$(sed -n 's/^EIPC_HLS_TOKEN=//p' "$root/gateway.env")
-  sed -e 's/127.0.0.1:9997/127.0.0.1:29979/' \
-      -e 's/127.0.0.1:8889/127.0.0.1:29889/' \
-      -e '/^rtsp: false$/c\rtsp: true\nrtspAddress: 127.0.0.1:29854\nrtspTransports: [tcp]' \
-      -e "/^hls: false$/c\hls: true\nhlsAddress: 127.0.0.1:29888\nhlsVariant: fmp4\nhlsSegmentMaxSize: 2M\nhlsMuxerCloseAfter: 6s\nhlsCDNSecret: $hls_token" \
-      -e '/^      - action: api/i\      - action: read\n        path: public-h264\n      - action: publish\n        path: public-h264' \
-      -e "/^webrtcLocalUDPAddress:/a webrtcLocalTCPAddress: :28000" \
-      -e "s/preview.example.com/$public_ip/g" -e "s/REPLACE/$publisher/g" \
-      ../../../config/mediamtx-public-cloud.yml > "$root/media/mediamtx.yml.next"
-  cat mediamtx-compat-path.yml >> "$root/media/mediamtx.yml.next"
+  local rendered media_health
+  rendered=$(mktemp -d "$root/.rendered.XXXXXX")
+  trap 'rm -f -- "$rendered/mediamtx.yml" "$rendered/embeddedipc-public.service" "$rendered/nginx-preview.conf"; rmdir -- "$rendered"' EXIT
+  media_health=$(python3 -B render_cloud.py "$public_ip" "$root/media/publisher.key" \
+    "$root/gateway.env" "$rendered")
+  install -m 600 "$rendered/mediamtx.yml" "$root/media/mediamtx.yml.next"
   docker image inspect "$media_image" >/dev/null 2>&1 || docker pull "$media_image"
   mv -f -- "$root/media/mediamtx.yml.next" "$root/media/mediamtx.yml"
   local previous=""
@@ -111,19 +104,19 @@ activate() {
     docker start "$media_name" >/dev/null
   fi
   curl -fsS --retry 10 --retry-connrefused --retry-delay 1 \
-    http://127.0.0.1:29979/v3/config/global/get >/dev/null
+    "$media_health" >/dev/null
   if [[ -n $previous ]]; then
     docker rm "$previous" >/dev/null
   fi
-  install -m 644 embeddedipc-public.service embeddedipc-public-renew.{service,timer} /etc/systemd/system/
+  install -m 644 "$rendered/embeddedipc-public.service" embeddedipc-public-renew.{service,timer} /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable embeddedipc-public.service
   systemctl restart embeddedipc-public.service
-  sed "s/__PUBLIC_IPV4__/$public_ip/g" nginx-preview.conf.in > "$root/nginx-preview.conf"
+  install -m 644 "$rendered/nginx-preview.conf" "$root/nginx-preview.conf"
   install_nginx "$root/nginx-preview.conf" "$nginx_file"
   systemctl enable --now embeddedipc-public-renew.timer
   printf 'Preview URL: https://%s/\n' "$public_ip"
-}
+)
 
 case $mode in
   staging|certificate) request_certificate ;;

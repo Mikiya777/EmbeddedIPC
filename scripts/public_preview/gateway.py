@@ -60,9 +60,10 @@ class Viewers:
 
     def _expire(self):
         now = self.clock()
-        for key, viewer in list(self.active.items()):
-            if viewer.expires <= now:
-                self._remove(key, viewer.expires)
+        expired = sorted((viewer.expires, key) for key, viewer in self.active.items()
+                         if viewer.expires <= now)
+        for expiry, key in expired:
+            self._remove(key, expiry)
 
     def _remove(self, key, ended):
         viewer = self.active.pop(key, None)
@@ -162,12 +163,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Media:
-    def __init__(self, http, api, stream, hls=None, hls_token=None):
+    def __init__(self, http, api, stream, hls=None, hls_token=None,
+                 compatibility_stream="public-h264"):
         self.http = http.rstrip("/")
         self.api = api.rstrip("/")
         self.stream = stream
         self.whep = "/" + stream + "/whep"
-        self.compatibility_whep = "/public-h264/whep"
+        self.compatibility_stream = compatibility_stream
+        self.compatibility_whep = "/" + compatibility_stream + "/whep"
         self.hls = hls.rstrip("/") if hls else None
         self.hls_auth = "Bearer " + hls_token if hls_token else None
         self.opener = build_opener(NoRedirect(), ProxyHandler({}))
@@ -187,7 +190,7 @@ class Media:
 
     def hls_file(self, filename, query="", *, hevc=False, byte_range=""):
         suffix = hls_playlist_query(query) if filename.endswith(".m3u8") else ""
-        stream = self.stream if hevc else "public-h264"
+        stream = self.stream if hevc else self.compatibility_stream
         headers = {"Authorization": self.hls_auth}
         if filename.endswith((".mp4", ".mp", ".ts")) and HLS_BYTE_RANGE.fullmatch(byte_range):
             headers["Range"] = byte_range
@@ -204,9 +207,85 @@ class Media:
         match = re.fullmatch(re.escape(whep or self.whep) + "/(" + WHEP_ID + ")", location or "")
         return match[1] if match else None
 
+    def reader_script(self):
+        return self.request(self.http, "/reader.js")
+
+    def whep_path(self, compatible, session=None):
+        path = self.compatibility_whep if compatible else self.whep
+        return path + "/" + session if session else path
+
+    def request_whep(self, method, compatible, session, body, headers):
+        path = self.whep_path(compatible)
+        timeout = 12 if compatible and method == "POST" else 4
+        code, incoming, answer = self.request(
+            self.http, self.whep_path(compatible, session), method, body, headers,
+            timeout=timeout)
+        new_session = None
+        if method == "POST" and code == 201:
+            new_session = self.session(incoming.get("Location"), path)
+            if new_session is None:
+                code = 502
+        return code, incoming, answer, new_session
+
     def close(self, resource):
         code, _, _ = self.request(self.http, resource, "DELETE")
         return code in (200, 204, 404)
+
+
+class Viewing:
+    """Own the handoff from a viewer lease to a MediaMTX resource."""
+
+    def __init__(self, media, viewers):
+        self.media = media
+        self.viewers = viewers
+
+    def request_whep(self, key, method, compatible, session, body, headers):
+        resource = self.media.whep_path(compatible, session)
+        if method == "DELETE":
+            self.viewers.owns(key, resource, retire=True)
+            return 204, b"", {}, None
+        if method == "POST":
+            if not self.media.online():
+                return 404, b"", {}, None
+            if not self.viewers.begin_offer(key):
+                return 409, b"", {}, None
+        elif method == "PATCH":
+            if not self.viewers.owns(key, resource):
+                return 404, b"", {}, None
+        elif not self.viewers.contains(key):
+            return 404, b"", {}, None
+
+        new_resource = None
+        live = True
+        try:
+            code, incoming, answer, new_session = self.media.request_whep(
+                method, compatible, session, body, headers)
+            if new_session:
+                new_resource = self.media.whep_path(compatible, new_session)
+        finally:
+            if method == "POST":
+                live = self.viewers.finish_offer(key, new_resource)
+        if not live:
+            return 404, b"", {}, None
+
+        response_headers = {name: incoming[name] for name in WHEP_HEADERS if incoming.get(name)}
+        links = incoming.get_all("Link", [])
+        if links:
+            response_headers["Link"] = ", ".join(links)
+        return code, answer if code < 400 else b"", response_headers, new_session
+
+    def reap(self, *, shutdown=False, stop=None):
+        retired = self.viewers.shutdown() if shutdown else self.viewers.deletions()
+        for resource in retired:
+            if stop is not None and stop.is_set():
+                return
+            try:
+                if self.media.close(resource):
+                    self.viewers.deleted(resource)
+            except (URLError, OSError):
+                if shutdown:
+                    return
+                logging.warning("Media server unavailable during session cleanup")
 
 
 class Gateway(ThreadingHTTPServer):
@@ -216,6 +295,7 @@ class Gateway(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.media = media
         self.viewers = viewers
+        self.viewing = Viewing(media, viewers)
         self.viewer_auth = viewer_auth
         self.board_auth = board_auth
 
@@ -285,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, (HOME / "preview.js").read_bytes(), {"Content-Type": "application/javascript"})
                 return
             if path == "/reader.js":
-                code, _, body = media.request(media.http, "/reader.js")
+                code, _, body = media.reader_script()
                 self.reply(code, body if code == 200 else b"", {"Content-Type": "application/javascript"})
                 return
             if path == "/hls.min.js":
@@ -344,69 +424,25 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(code, body if code in (200, 206) else b"", response_headers)
 
     def proxy(self, path, key, endpoint, session):
-        viewers = self.server.viewers
-        media = self.server.media
         method = self.command
-        compatible = endpoint == "whep-h264"
-        whep = media.compatibility_whep if compatible else media.whep
-        resource = whep + "/" + session if session else whep
         headers = {}
         body = None
         if method == "POST":
             content_type = "application/sdp"
             body = self.read_sdp(content_type)
-            if body is None:
-                return
-            if not media.online():
-                self.reply(404)
-                return
-            if not viewers.begin_offer(key):
-                self.reply(409)
-                return
             headers["Content-Type"] = content_type
         elif method == "PATCH":
             content_type = "application/trickle-ice-sdpfrag"
             body = self.read_sdp(content_type)
-            if body is None:
-                return
-            if not viewers.owns(key, resource):
-                self.reply(404)
-                return
             headers = {"Content-Type": content_type, "If-Match": self.headers.get("If-Match", "*")}
-        elif method == "DELETE":
-            viewers.owns(key, resource, retire=True)
-            self.reply(204)
-            return
-        elif not viewers.contains(key):
-            self.reply(404)
+        if method in ("POST", "PATCH") and body is None:
             return
 
-        new_session = None
-        new_resource = None
-        live = True
-        try:
-            timeout = 12 if compatible and method == "POST" else 4
-            code, incoming, answer = media.request(
-                media.http, resource, method, body, headers, timeout=timeout)
-            if method == "POST" and code == 201:
-                new_session = media.session(incoming.get("Location"), whep)
-                if new_session is None:
-                    code = 502
-                else:
-                    new_resource = whep + "/" + new_session
-        finally:
-            if method == "POST":
-                live = viewers.finish_offer(key, new_resource)
-        if not live:
-            self.reply(404)
-            return
-        response_headers = {name: incoming[name] for name in WHEP_HEADERS if incoming.get(name)}
-        links = incoming.get_all("Link", [])
-        if links:
-            response_headers["Link"] = ", ".join(links)
+        code, answer, headers, new_session = self.server.viewing.request_whep(
+            key, method, endpoint == "whep-h264", session, body, headers)
         if new_session:
-            response_headers["Location"] = path + "/" + new_session
-        self.reply(code, answer if code < 400 else b"", response_headers)
+            headers["Location"] = path + "/" + new_session
+        self.reply(code, answer, headers)
 
     def dispatch(self):
         try:
@@ -426,14 +462,9 @@ def required_secret(name):
     return secret
 
 
-def cleanup(media, viewers, stop):
+def cleanup(viewing, stop):
     while not stop.wait(.5):
-        for session in viewers.deletions():
-            try:
-                if media.close(session):
-                    viewers.deleted(session)
-            except (URLError, OSError):
-                logging.warning("Media server unavailable during session cleanup")
+        viewing.reap(stop=stop)
 
 
 def stop_server(*_):
@@ -447,18 +478,23 @@ def main():
     parser.add_argument("--media", default="http://127.0.0.1:8889")
     parser.add_argument("--control", default="http://127.0.0.1:9997")
     parser.add_argument("--stream", default="public")
+    parser.add_argument("--compatibility-stream", default="public-h264")
     parser.add_argument("--hls", help="private MediaMTX HLS origin")
     parser.add_argument("--cert")
     parser.add_argument("--key")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", args.stream):
-        parser.error("stream must be a single path segment")
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]+", stream)
+               for stream in (args.stream, args.compatibility_stream)):
+        parser.error("each stream must be a single path segment")
+    if args.hls and args.stream == args.compatibility_stream:
+        parser.error("source and compatibility streams must be different")
     if bool(args.cert) != bool(args.key) or not args.cert and args.bind not in ("127.0.0.1", "::1", "localhost"):
         parser.error("public bind requires --cert and --key")
     viewer = b"Basic " + b64encode(("viewer:" + required_secret("EIPC_VIEWER_PASSWORD")).encode())
     board = ("Bearer " + required_secret("EIPC_DEVICE_TOKEN")).encode()
     media = Media(args.media, args.control, args.stream, args.hls,
-                  required_secret("EIPC_HLS_TOKEN") if args.hls else None)
+                  required_secret("EIPC_HLS_TOKEN") if args.hls else None,
+                  args.compatibility_stream)
     viewers = Viewers()
     stop = Event()
     with Gateway((args.bind, args.port), media, viewers, viewer, board) as server:
@@ -467,18 +503,16 @@ def main():
             context.load_cert_chain(args.cert, args.key)
             server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         signal.signal(signal.SIGTERM, stop_server)
-        Thread(target=cleanup, args=(media, viewers, stop), daemon=True).start()
+        reaper = Thread(target=cleanup, args=(server.viewing, stop), daemon=True)
+        reaper.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             stop.set()
-            for session in viewers.shutdown():
-                try:
-                    media.close(session)
-                except (URLError, OSError):
-                    break
+            reaper.join()
+            server.viewing.reap(shutdown=True)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "bounded_queue.h"
+#include "recording_config.h"
 #include "recording_control.h"
 #ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
 #include "public_preview.h"
@@ -94,42 +95,15 @@ class LatencyHistogram {
   double m_max_ms = 0;
 };
 
-void Validate(const RecordingConfig& config) {
-  if (config.duration <= std::chrono::seconds::zero() ||
-      config.duration > std::chrono::hours{24} ||
-      config.output_packet_limit == 0 || config.output_byte_limit == 0 ||
-      config.encoder.width != static_cast<int>(config.capture.width) ||
-      config.encoder.height != static_cast<int>(config.capture.height)) {
-    throw std::invalid_argument("invalid recording pipeline configuration");
-  }
-  if (config.encoder.codec == ENCODER::VideoCodec::kH265 &&
-      config.output_mode != OutputMode::kRecord &&
-      config.preview.protocol == PREVIEW::PreviewProtocol::kRtmp) {
-    throw std::invalid_argument(
-        "RTMP preview requires H.264. Use RTSP for H.265 preview");
-  }
-#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
-  if (config.public_preview) {
-    const auto& preview = *config.public_preview;
-    if (preview.demand_file.empty() || preview.target_bps <= 0 ||
-        preview.destination.protocol != PREVIEW::PreviewProtocol::kRtsp ||
-        preview.destination.url.compare(0, 7, "rtsp://") != 0 ||
-        preview.destination.url.size() <= 7 ||
-        (config.output_mode != OutputMode::kRecord &&
-         preview.destination.url == config.preview.url)) {
-      throw std::invalid_argument("public preview requires a separate RTSP destination and demand file");
-    }
-  }
-#else
-  if (config.output_mode != OutputMode::kRecord || config.public_preview) {
-    throw std::invalid_argument("this build does not support network preview");
-  }
-#endif
-}
 }  // namespace
 
 RecordingResult Record(const RecordingConfig& config, int stop_fd) {
-  Validate(config);
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+  constexpr bool network_enabled = true;
+#else
+  constexpr bool network_enabled = false;
+#endif
+  INTERNAL::ValidateRecordingConfig(config, network_enabled);
   RecordingResult result;
   INTERNAL::RecordingControl control;
   RawQueue raw(config.encoder.input_slots,
@@ -223,6 +197,11 @@ RecordingResult Record(const RecordingConfig& config, int stop_fd) {
         },
         [&] { raw.Close(); },
         [&] { raw.Cancel(); },
+#ifdef EMBEDDEDIPC_ENABLE_NETWORK_PREVIEW
+        [&] {
+          if (public_preview) public_preview->RequestStop();
+        },
+#endif
     };
     INTERNAL::RunRecordingWorkers(control, outputs, workers, stop_fd,
                                   config.duration);

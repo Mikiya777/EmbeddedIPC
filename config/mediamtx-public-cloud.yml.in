@@ -1,0 +1,62 @@
+# Keep these HTTP listeners private. For a container, publish them only to host loopback.
+# Leave time for TLS setup and the first HEVC picture after a reconnect.
+readTimeout: 8s
+writeTimeout: 4s
+api: true
+apiAddress: @CONTROL_ADDRESS@
+rtsp: true
+rtspAddress: @RTSP_ADDRESS@
+rtspTransports: [tcp]
+rtmp: true
+rtmpEncryption: strict
+rtmpsAddress: :8080
+rtmpServerKey: server.key
+rtmpServerCert: server.crt
+hls: true
+hlsAddress: @HLS_ADDRESS@
+hlsVariant: fmp4
+hlsSegmentMaxSize: 2M
+hlsMuxerCloseAfter: 6s
+hlsCDNSecret: @HLS_SECRET@
+webrtc: true
+webrtcAddress: @WHEP_ADDRESS@
+webrtcLocalUDPAddress: :28000
+webrtcLocalTCPAddress: :28000
+webrtcIPsFromInterfaces: false
+webrtcAdditionalHosts: [@PUBLIC_IPV4@]
+srt: false
+moq: false
+
+authInternalUsers:
+  - user: camera
+    pass: @PUBLISHER_SECRET@
+    permissions:
+      - action: publish
+        path: @STREAM@
+  - user: any
+    ips: [127.0.0.1, "::1"]
+    permissions:
+      - action: read
+        path: @STREAM@
+      - action: read
+        path: @COMPATIBILITY_STREAM@
+      - action: publish
+        path: @COMPATIBILITY_STREAM@
+      - action: api
+
+paths:
+  @STREAM@:
+    overridePublisher: false
+  @COMPATIBILITY_STREAM@:
+    runOnDemand: >-
+      ffmpeg -hide_banner -loglevel error -threads 2 -rtsp_transport tcp
+      -i rtsp://@RTSP_ADDRESS@/@STREAM@
+      -map 0:v:0 -an -filter_threads 1 -vf scale=640:-2 -r 20
+      -c:v libx264 -threads 2 -preset ultrafast -tune zerolatency
+      -profile:v baseline -pix_fmt yuv420p -g 20 -bf 0
+      -x264-params repeat-headers=1:scenecut=0
+      -b:v 650k -maxrate 700k -bufsize 700k
+      -f rtsp -rtsp_transport tcp -pkt_size 1200 rtsp://@RTSP_ADDRESS@/@COMPATIBILITY_STREAM@
+    runOnDemandRestart: yes
+    runOnDemandStartTimeout: 10s
+    runOnDemandCloseAfter: 5s
